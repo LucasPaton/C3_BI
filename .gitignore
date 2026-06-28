@@ -5,6 +5,9 @@ MICRODADOS.csv
 # ── Documentos do tutorial ────────────────────────────
 tutorial_dw_covid.pdf
 *.pdf
+Unidade 3 - Data Warehouses, Data Marts e Processos de ETL.html
+*.html
+
 
 # ── Python ────────────────────────────────────────────
 __pycache__/
