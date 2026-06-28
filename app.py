@@ -4,10 +4,11 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
 import os
+from sqlalchemy import create_engine, text
 
 # ── Configuração da página ────────────────────────────────────────────────────
 st.set_page_config(
-    page_title="COVID-19 ES · Dashboard BI",
+    page_title="COVID-19 ES · Dashboard BI (C3_BI)",
     page_icon="🦠",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -32,7 +33,7 @@ section[data-testid="stSidebar"] {
 }
 
 /* Títulos */
-h1, h2, h3 { font-family: 'IBM Plex Mono', monospace; color: #e6edf3; }
+h1, h2, h3, h4 { font-family: 'IBM Plex Mono', monospace; color: #e6edf3; }
 
 /* Métricas */
 [data-testid="metric-container"] {
@@ -86,9 +87,9 @@ WARNING   = "#d29922"
 PURPLE    = "#a371f7"
 GRAY      = "#8b949e"
 
-# ── Carregamento de dados ─────────────────────────────────────────────────────
+# ── Funções para Modo CSV ─────────────────────────────────────────────────────
 @st.cache_data(show_spinner=False)
-def carregar_dados(caminho: str, taxa: float, seed: int) -> pd.DataFrame:
+def carregar_dados_csv(caminho: str, taxa: float, seed: int) -> pd.DataFrame:
     np.random.seed(seed)
     with open(caminho, "r", encoding="latin-1") as f:
         total_linhas = sum(1 for _ in f) - 1
@@ -103,76 +104,86 @@ def carregar_dados(caminho: str, taxa: float, seed: int) -> pd.DataFrame:
     df["AnoMes"] = df["DataNotificacao"].dt.to_period("M")
     return df
 
+# ── Funções para Modo PostgreSQL (DW & Data Mart) ─────────────────────────────
+def obter_engine_db(host, port, dbname, user, password):
+    url = f"postgresql+psycopg2://{user}:{password}@{host}:{port}/{dbname}"
+    return create_engine(url)
+
+@st.cache_data(show_spinner=False)
+def query_db(sql_query: str, _engine) -> pd.DataFrame:
+    with _engine.connect() as conn:
+        df = pd.read_sql(sql_query, conn)
+    return df
+
 # ── Sidebar ───────────────────────────────────────────────────────────────────
 with st.sidebar:
     st.markdown("## 🦠 COVID-19 ES")
     st.markdown("**Dashboard de Business Intelligence**")
     st.markdown("---")
-
-    st.markdown("### 📂 Fonte de Dados")
-    caminho_csv = st.text_input("Caminho do arquivo CSV", value="MICRODADOS.csv")
-    taxa_amostra = st.slider("Taxa de amostragem (%)", 1, 100, 10, step=1)
-    seed_val = st.number_input("Seed aleatória", value=42, step=1)
-
-    carregar = st.button("🔄 Carregar / Atualizar dados", use_container_width=True)
+    
+    st.markdown("### ⚙️ Modo de Operação")
+    modo = st.radio(
+        "Selecione a fonte de dados",
+        ["Modo Data Mart (PostgreSQL)", "Modo CSV (Amostra Local)"]
+    )
+    
     st.markdown("---")
-    st.markdown("### 🔍 Filtros Globais")
+
+    if modo == "Modo CSV (Amostra Local)":
+        st.markdown("### 📂 Fonte de Dados CSV")
+        caminho_csv = st.text_input("Caminho do arquivo CSV", value="MICRODADOS.csv")
+        taxa_amostra = st.slider("Taxa de amostragem (%)", 1, 100, 10, step=1)
+        seed_val = st.number_input("Seed aleatória", value=42, step=1)
+        carregar = st.button("🔄 Carregar dados do CSV", use_container_width=True)
+    else:
+        st.markdown("### 🗄️ Conexão PostgreSQL (DW / Mart)")
+        db_host = st.text_input("Host", value="localhost")
+        db_port = st.text_input("Porta", value="5432")
+        db_name = st.text_input("Banco de Dados", value="dw_covid")
+        db_user = st.text_input("Usuário", value="postgres")
+        db_pass = st.text_input("Senha", type="password", value="postgres")
+        carregar = st.button("🔌 Conectar ao Banco", use_container_width=True)
 
 # ── Estado de sessão ──────────────────────────────────────────────────────────
-if "df" not in st.session_state:
-    st.session_state.df = None
-if "erro" not in st.session_state:
-    st.session_state.erro = None
+if "dados_carregados" not in st.session_state:
+    st.session_state.dados_carregados = False
+if "dados_modo" not in st.session_state:
+    st.session_state.dados_modo = None
+if "df_csv" not in st.session_state:
+    st.session_state.df_csv = None
+if "db_engine" not in st.session_state:
+    st.session_state.db_engine = None
+if "erro_con" not in st.session_state:
+    st.session_state.erro_con = None
 
 if carregar:
-    if not os.path.exists(caminho_csv):
-        st.session_state.erro = f"Arquivo não encontrado: `{caminho_csv}`"
-        st.session_state.df   = None
+    st.session_state.erro_con = None
+    if modo == "Modo CSV (Amostra Local)":
+        if not os.path.exists(caminho_csv):
+            st.session_state.erro_con = f"Arquivo não encontrado: `{caminho_csv}`"
+            st.session_state.dados_carregados = False
+        else:
+            with st.spinner("Carregando amostra do CSV..."):
+                try:
+                    st.session_state.df_csv = carregar_dados_csv(caminho_csv, taxa_amostra / 100, seed_val)
+                    st.session_state.dados_carregados = True
+                    st.session_state.dados_modo = "CSV"
+                except Exception as e:
+                    st.session_state.erro_con = f"Erro ao ler CSV: {e}"
+                    st.session_state.dados_carregados = False
     else:
-        with st.spinner("Carregando amostra do CSV..."):
+        with st.spinner("Conectando ao PostgreSQL..."):
             try:
-                st.session_state.df   = carregar_dados(caminho_csv, taxa_amostra / 100, seed_val)
-                st.session_state.erro = None
+                engine = obter_engine_db(db_host, db_port, db_name, db_user, db_pass)
+                # Testa conexão
+                with engine.connect() as conn:
+                    conn.execute(text("SELECT 1"))
+                st.session_state.db_engine = engine
+                st.session_state.dados_carregados = True
+                st.session_state.dados_modo = "SQL"
             except Exception as e:
-                st.session_state.erro = str(e)
-                st.session_state.df   = None
-
-# ── Filtros globais (só aparecem se dados carregados) ─────────────────────────
-df_raw = st.session_state.df
-
-if df_raw is not None:
-    with st.sidebar:
-        classificacoes_disp = ["Todas"] + sorted(df_raw["Classificacao"].dropna().unique().tolist())
-        filtro_class = st.selectbox("Classificação", classificacoes_disp)
-
-        if "Municipio" in df_raw.columns:
-            municipios_disp = ["Todos"] + sorted(df_raw["Municipio"].dropna().unique().tolist())
-            filtro_mun = st.selectbox("Município", municipios_disp)
-        else:
-            filtro_mun = "Todos"
-
-        datas_validas = df_raw["DataNotificacao"].dropna()
-        if not datas_validas.empty:
-            d_min = datas_validas.min().date()
-            d_max = datas_validas.max().date()
-            intervalo = st.date_input("Período", value=(d_min, d_max),
-                                       min_value=d_min, max_value=d_max)
-        else:
-            intervalo = None
-
-    # Aplica filtros
-    df = df_raw.copy()
-    if filtro_class != "Todas":
-        df = df[df["Classificacao"] == filtro_class]
-    if filtro_mun != "Todos":
-        df = df[df["Municipio"] == filtro_mun]
-    if intervalo and len(intervalo) == 2:
-        df = df[
-            (df["DataNotificacao"].dt.date >= intervalo[0]) &
-            (df["DataNotificacao"].dt.date <= intervalo[1])
-        ]
-else:
-    df = None
+                st.session_state.erro_con = f"Erro de conexão: {e}"
+                st.session_state.dados_carregados = False
 
 # ── Header ────────────────────────────────────────────────────────────────────
 st.markdown("""
@@ -181,103 +192,192 @@ st.markdown("""
   <span style='color:#e6edf3;'> · Espírito Santo</span>
 </h1>
 <p style='color:#8b949e; font-family:IBM Plex Mono,monospace; font-size:0.85rem; margin-top:4px;'>
-  Análise Exploratória de Dados · Microdados Oficiais
+  Análise de Negócio · Integrando Múltiplas Fontes (Notificações + IBGE)
 </p>
 """, unsafe_allow_html=True)
 st.markdown("---")
 
 # ── Tela inicial (sem dados) ──────────────────────────────────────────────────
-if df is None or st.session_state.df is None:
-    if st.session_state.erro:
-        st.error(f"❌ {st.session_state.erro}")
-
-    st.markdown("""
+if not st.session_state.dados_carregados:
+    if st.session_state.erro_con:
+        st.error(f"❌ {st.session_state.erro_con}")
+    
+    st.markdown(f"""
     <div style='text-align:center; padding: 60px 20px;'>
       <div style='font-size:4rem;'>📊</div>
-      <h2 style='color:#8b949e;'>Nenhum dado carregado</h2>
+      <h2 style='color:#8b949e;'>Nenhum dado ativo no momento</h2>
       <p style='color:#484f58;'>
-        Informe o caminho do arquivo <code>MICRODADOS.csv</code> na barra lateral
-        e clique em <strong>Carregar / Atualizar dados</strong>.
+        Configure e conecte à sua fonte de dados (<strong>PostgreSQL Data Mart</strong> ou <strong>Arquivo CSV local</strong>) na barra lateral.
       </p>
       <hr style='border-color:#21262d; margin: 30px auto; width:40%;'>
       <p style='color:#484f58; font-size:0.8rem;'>
-        Baixe os microdados em:
-        <a href='https://coronavirus.es.gov.br/painel-covid-19-es' target='_blank'
-           style='color:#58a6ff;'>coronavirus.es.gov.br/painel-covid-19-es</a>
+        Para usar o modo banco de dados, certifique-se de executar os scripts ETL SQL e Python no seu banco de dados local.
       </p>
     </div>
     """, unsafe_allow_html=True)
     st.stop()
 
-# ── Abas ──────────────────────────────────────────────────────────────────────
+# ── Modo de Execução ──────────────────────────────────────────────────────────
+modo_ativo = st.session_state.dados_modo
+
+if modo_ativo == "CSV":
+    df_raw = st.session_state.df_csv
+    # Filtros locais para CSV
+    with st.sidebar:
+        st.markdown("### 🔍 Filtros Globais")
+        classificacoes_disp = ["Todas"] + sorted(df_raw["Classificacao"].dropna().unique().tolist())
+        filtro_class = st.selectbox("Classificação", classificacoes_disp)
+        
+        municipios_disp = ["Todos"] + sorted(df_raw["Municipio"].dropna().unique().tolist())
+        filtro_mun = st.selectbox("Município", municipios_disp)
+        
+        datas_validas = df_raw["DataNotificacao"].dropna()
+        if not datas_validas.empty:
+            d_min = datas_validas.min().date()
+            d_max = datas_validas.max().date()
+            intervalo = st.date_input("Período", value=(d_min, d_max), min_value=d_min, max_value=d_max)
+        else:
+            intervalo = None
+
+    # Aplica filtros locais
+    df_filtrado = df_raw.copy()
+    if filtro_class != "Todas":
+        df_filtrado = df_filtrado[df_filtrado["Classificacao"] == filtro_class]
+    if filtro_mun != "Todos":
+        df_filtrado = df_filtrado[df_filtrado["Municipio"] == filtro_mun]
+    if intervalo and len(intervalo) == 2:
+        df_filtrado = df_filtrado[
+            (df_filtrado["DataNotificacao"].dt.date >= intervalo[0]) &
+            (df_filtrado["DataNotificacao"].dt.date <= intervalo[1])
+        ]
+else:
+    # Modo SQL - Carrega os dados pré-agregados do Data Mart de alta performance
+    engine = st.session_state.db_engine
+    
+    with st.sidebar:
+        st.markdown("### 🔍 Filtros do Banco de Dados")
+        
+        # Obter municípios disponíveis da dimensão de população
+        try:
+            df_mun_list = query_db("SELECT municipio FROM dw.dim_municipio_populacao ORDER BY municipio", engine)
+            municipios_disp = ["Todos"] + df_mun_list["municipio"].tolist()
+        except Exception:
+            municipios_disp = ["Todos"]
+            
+        filtro_mun = st.selectbox("Município", municipios_disp)
+        
+        # Filtro de Região de Saúde
+        try:
+            df_reg_list = query_db("SELECT DISTINCT regiao_saude FROM dw.dim_municipio_populacao WHERE regiao_saude <> '' ORDER BY regiao_saude", engine)
+            regioes_disp = ["Todas"] + df_reg_list["regiao_saude"].tolist()
+        except Exception:
+            regioes_disp = ["Todas"]
+        filtro_reg = st.selectbox("Região de Saúde", regioes_disp)
+
+# ── Abas do Dashboard ─────────────────────────────────────────────────────────
 tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "📋 Visão Geral",
-    "🏥 Casos & Classificação",
+    "🏥 Casos & Data Mart",
     "👥 Perfil Epidemiológico",
-    "🔬 Clínico",
-    "📈 Temporal",
+    "🔬 Clínico (DW)",
+    "📈 Temporal (DW & Mart)",
 ])
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # TAB 1 · VISÃO GERAL
 # ═══════════════════════════════════════════════════════════════════════════════
 with tab1:
-    st.markdown("### Métricas Gerais")
+    st.markdown("### Métricas Gerais de Saúde Pública")
     c1, c2, c3, c4, c5 = st.columns(5)
-
-    total = len(df)
-    confirmados_n = (df["Classificacao"] == "Confirmados").sum() if "Classificacao" in df.columns else 0
-    obitos_n = (df.get("Evolucao", pd.Series(dtype=str)) == "Óbito pelo COVID-19").sum()
-    curas_n  = (df.get("Evolucao", pd.Series(dtype=str)) == "Cura").sum()
-    taxa_let = (obitos_n / confirmados_n * 100) if confirmados_n > 0 else 0
-
-    c1.metric("Total de Registros",    f"{total:,}")
-    c2.metric("Confirmados",           f"{confirmados_n:,}")
-    c3.metric("Óbitos COVID",          f"{obitos_n:,}")
-    c4.metric("Curas",                 f"{curas_n:,}")
-    c5.metric("Taxa de Letalidade",    f"{taxa_let:.2f}%")
-
+    
+    if modo_ativo == "CSV":
+        total = len(df_filtrado)
+        confirmados_n = (df_filtrado["Classificacao"] == "Confirmados").sum() if "Classificacao" in df_filtrado.columns else 0
+        obitos_n = (df_filtrado.get("Evolucao", pd.Series(dtype=str)) == "Óbito pelo COVID-19").sum()
+        curas_n  = (df_filtrado.get("Evolucao", pd.Series(dtype=str)) == "Cura").sum()
+        taxa_let = (obitos_n / confirmados_n * 100) if confirmados_n > 0 else 0
+        
+        c1.metric("Total de Registros (Amostra)", f"{total:,}")
+        c2.metric("Confirmados", f"{confirmados_n:,}")
+        c3.metric("Óbitos COVID", f"{obitos_n:,}")
+        c4.metric("Curas", f"{curas_n:,}")
+        c5.metric("Letalidade", f"{taxa_let:.2f}%")
+        
+        st.info("ℹ️ No modo CSV, as taxas epidemiológicas por 100k não estão disponíveis por falta de dados populacionais integrados.")
+    
+    else:
+        # Carregar do Data Mart view v_indicadores_municipais
+        query_ind = "SELECT * FROM mart.v_indicadores_municipais"
+        df_ind = query_db(query_ind, engine)
+        
+        # Filtra o dataframe da view conforme filtros da sidebar
+        df_ind_fil = df_ind.copy()
+        if filtro_mun != "Todos":
+            df_ind_fil = df_ind_fil[df_ind_fil["municipio"] == filtro_mun]
+        if filtro_reg != "Todas":
+            df_ind_fil = df_ind_fil[df_ind_fil["regiao_saude"] == filtro_reg]
+            
+        total_pop = df_ind_fil["populacao"].sum()
+        confirmados_n = df_ind_fil["total_confirmados"].sum()
+        obitos_n = df_ind_fil["total_obitos"].sum()
+        curas_n = df_ind_fil["total_curados"].sum()
+        notificacoes_total = df_ind_fil["total_notificacoes"].sum()
+        
+        taxa_let = (obitos_n / confirmados_n * 100) if confirmados_n > 0 else 0
+        incidencia_100k = (confirmados_n / total_pop * 100000) if total_pop > 0 else 0
+        mortalidade_100k = (obitos_n / total_pop * 100000) if total_pop > 0 else 0
+        
+        c1.metric("Total Notificações", f"{notificacoes_total:,}")
+        c2.metric("Casos Confirmados", f"{confirmados_n:,}")
+        c3.metric("Óbitos COVID", f"{obitos_n:,}")
+        c4.metric("Taxa Incidência /100k", f"{incidencia_100k:.1f}")
+        c5.metric("Taxa Letalidade", f"{taxa_let:.2f}%")
+        
+        # Segunda linha de KPIs populacionais
+        st.markdown("#### Indicadores Populacionais Integrados (Censo IBGE)")
+        k1, k2, k3 = st.columns(3)
+        k1.metric("População Total Sob Análise", f"{total_pop:,} hab.")
+        k2.metric("Curas Registradas", f"{curas_n:,}")
+        k3.metric("Taxa Mortalidade /100k", f"{mortalidade_100k:.1f}")
+        
     st.markdown("---")
-
+    
     col_a, col_b = st.columns(2)
-
+    
     with col_a:
-        st.markdown("#### Tipos de Dados das Colunas")
-        dtypes_df = df.dtypes.reset_index()
-        dtypes_df.columns = ["Coluna", "Tipo"]
-        dtypes_df["Tipo"] = dtypes_df["Tipo"].astype(str)
-        st.dataframe(dtypes_df, use_container_width=True, height=350)
-
-    with col_b:
-        st.markdown("#### Valores Nulos por Coluna")
-        nulos = df.isnull().sum()
-        nulos = nulos[nulos > 0].sort_values(ascending=False)
-        if nulos.empty:
-            st.success("✅ Nenhum valor nulo encontrado no filtro atual.")
+        st.markdown("#### Distribuição Regional dos Indicadores")
+        if modo_ativo == "CSV":
+            st.warning("Dados geográficos agrupados indisponíveis no arquivo de amostra simplificado.")
         else:
-            nulos_df = pd.DataFrame({
-                "Coluna": nulos.index,
-                "Qtd Nulos": nulos.values,
-                "Percentual (%)": (nulos.values / total * 100).round(2),
-            })
-            st.dataframe(nulos_df, use_container_width=True, height=350)
-
-    st.markdown("---")
-    st.markdown("#### Primeiros Registros")
-    st.dataframe(df.head(20), use_container_width=True)
-
+            # Agrupar indicadores por Região de Saúde
+            df_reg_grp = df_ind_fil.groupby("regiao_saude").agg({
+                "populacao": "sum",
+                "total_confirmados": "sum",
+                "total_obitos": "sum"
+            }).reset_index()
+            
+            df_reg_grp["Incidência /100k"] = (df_reg_grp["total_confirmados"] / df_reg_grp["populacao"] * 100000).round(1)
+            df_reg_grp["Mortalidade /100k"] = (df_reg_grp["total_obitos"] / df_reg_grp["populacao"] * 100000).round(1)
+            df_reg_grp.columns = ["Região de Saúde", "População", "Casos Confirmados", "Óbitos", "Incidência / 100k", "Mortalidade / 100k"]
+            st.dataframe(df_reg_grp, use_container_width=True, hide_index=True)
+            
+    with col_b:
+        st.markdown("#### Visualização dos Primeiros Dados")
+        if modo_ativo == "CSV":
+            st.dataframe(df_filtrado.head(20), use_container_width=True)
+        else:
+            st.dataframe(df_ind_fil.sort_values(by="total_confirmados", ascending=False).head(20), use_container_width=True, hide_index=True)
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# TAB 2 · CASOS & CLASSIFICAÇÃO
+# TAB 2 · CASOS & DATA MART
 # ═══════════════════════════════════════════════════════════════════════════════
 with tab2:
     col1, col2 = st.columns(2)
-
-    # Exercício 2 – Distribuição por Classificação
+    
     with col1:
-        st.markdown("#### Ex. 2 · Distribuição por Classificação")
-        if "Classificacao" in df.columns:
-            freq = df["Classificacao"].value_counts()
+        st.markdown("#### Notificações por Classificação")
+        if modo_ativo == "CSV":
+            freq = df_filtrado["Classificacao"].value_counts()
             fig, ax = plt.subplots(figsize=(6, 3.5))
             colors = [ACCENT, DANGER, WARNING, ACCENT2, PURPLE][:len(freq)]
             bars = ax.barh(freq.index, freq.values, color=colors)
@@ -286,22 +386,37 @@ with tab2:
                         bar.get_y() + bar.get_height() / 2,
                         f"{val:,}", va="center", fontsize=9, color=GRAY)
             ax.set_xlabel("Notificações")
-            ax.set_title("Notificações por Classificação")
             ax.grid(axis="x")
             fig.tight_layout()
             st.pyplot(fig)
             plt.close(fig)
-
-            freq_df = pd.DataFrame({"Categoria": freq.index,
-                                     "Absoluto": freq.values,
-                                     "% ": (freq.values / total * 100).round(2)})
-            st.dataframe(freq_df, use_container_width=True, hide_index=True)
-
-    # Exercício 3 – Top 10 Municípios
+        else:
+            # Query do DW para obter distribuição de todas classificações reais
+            sql_class = """
+                SELECT c.classificacao, SUM(f.qtd_notificacao) as total
+                FROM dw.fato_notificacao_covid f
+                JOIN dw.dim_classificacao c ON c.sk_class = f.sk_class
+                GROUP BY c.classificacao
+                ORDER BY total DESC;
+            """
+            freq = query_db(sql_class, engine)
+            fig, ax = plt.subplots(figsize=(6, 3.5))
+            colors = [ACCENT, DANGER, WARNING, ACCENT2, PURPLE][:len(freq)]
+            bars = ax.barh(freq["classificacao"], freq["total"], color=colors)
+            for bar, val in zip(bars, freq["total"]):
+                ax.text(bar.get_width() + max(freq["total"]) * 0.01,
+                        bar.get_y() + bar.get_height() / 2,
+                        f"{val:,}", va="center", fontsize=9, color=GRAY)
+            ax.set_xlabel("Notificações")
+            ax.grid(axis="x")
+            fig.tight_layout()
+            st.pyplot(fig)
+            plt.close(fig)
+            
     with col2:
-        st.markdown("#### Ex. 3 · Top 10 Municípios")
-        if "Municipio" in df.columns:
-            top10 = df["Municipio"].value_counts().head(10)
+        st.markdown("#### Top 10 Municípios por Casos")
+        if modo_ativo == "CSV":
+            top10 = df_filtrado["Municipio"].value_counts().head(10)
             fig, ax = plt.subplots(figsize=(6, 3.5))
             palette = plt.cm.Blues_r(np.linspace(0.25, 0.85, 10))
             bars = ax.barh(top10.index[::-1], top10.values[::-1], color=palette)
@@ -309,68 +424,69 @@ with tab2:
                 ax.text(bar.get_width() + max(top10.values) * 0.01,
                         bar.get_y() + bar.get_height() / 2,
                         f"{val:,}", va="center", fontsize=8, color=GRAY)
-            ax.set_xlabel("Notificações")
-            ax.set_title("Top 10 Municípios por Notificações")
+            ax.grid(axis="x")
+            fig.tight_layout()
+            st.pyplot(fig)
+            plt.close(fig)
+        else:
+            top10 = df_ind_fil.sort_values(by="total_confirmados", ascending=False).head(10)
+            fig, ax = plt.subplots(figsize=(6, 3.5))
+            palette = plt.cm.Blues_r(np.linspace(0.25, 0.85, 10))
+            bars = ax.barh(top10["municipio"].values[::-1], top10["total_confirmados"].values[::-1], color=palette)
+            for bar, val in zip(bars, top10["total_confirmados"].values[::-1]):
+                ax.text(bar.get_width() + max(top10["total_confirmados"]) * 0.01,
+                        bar.get_y() + bar.get_height() / 2,
+                        f"{val:,}", va="center", fontsize=8, color=GRAY)
             ax.grid(axis="x")
             fig.tight_layout()
             st.pyplot(fig)
             plt.close(fig)
 
-            lider = top10.index[0]
-            st.info(f"🥇 **{lider}** lidera com **{top10.iloc[0]:,}** notificações.")
-
     st.markdown("---")
-
-    # Exercício 6 – Taxa de Letalidade
-    st.markdown("#### Ex. 6 · Taxa de Letalidade (Casos Confirmados)")
-    if "Classificacao" in df.columns and "Evolucao" in df.columns:
-        conf_df   = df[df["Classificacao"] == "Confirmados"]
-        tot_conf  = len(conf_df)
-        ev_counts = conf_df["Evolucao"].value_counts()
-
-        c1, c2, c3, c4 = st.columns(4)
-        ob_cov  = ev_counts.get("Óbito pelo COVID-19", 0)
-        ob_out  = ev_counts.get("Óbito por outras causas", 0)
-        cura    = ev_counts.get("Cura", 0)
-        ign     = ev_counts.get("Ignorado", 0)
-        tx      = (ob_cov / tot_conf * 100) if tot_conf > 0 else 0
-
-        c1.metric("Óbitos COVID",        f"{ob_cov:,}",  delta=f"{ob_cov/tot_conf*100:.2f}%" if tot_conf else "—")
-        c2.metric("Óbitos outras causas",f"{ob_out:,}")
-        c3.metric("Curas",               f"{cura:,}")
-        c4.metric("Taxa de Letalidade",  f"{tx:.2f}%")
-
-    # Exercício 10 – Pivot Table
-    st.markdown("---")
-    st.markdown("#### Ex. 10 · Tabela Cruzada – Top 5 Municípios × Evolução")
-    if all(c in df.columns for c in ["Classificacao", "Municipio", "Evolucao"]):
-        conf_df = df[df["Classificacao"] == "Confirmados"]
-        top5_mun = conf_df["Municipio"].value_counts().head(5).index.tolist()
-        conf5    = conf_df[conf_df["Municipio"].isin(top5_mun)]
-        cross    = pd.crosstab(conf5["Municipio"], conf5["Evolucao"])
-        st.dataframe(cross, use_container_width=True)
-
-        letal_data = []
-        for m in top5_mun:
-            tot = (conf_df["Municipio"] == m).sum()
-            ob  = ((conf_df["Municipio"] == m) & (conf_df["Evolucao"] == "Óbito pelo COVID-19")).sum()
-            tx  = (ob / tot * 100) if tot > 0 else 0
-            letal_data.append({"Município": m, "Confirmados": tot, "Óbitos COVID": ob, "Letalidade (%)": round(tx, 2)})
-        letal_df = pd.DataFrame(letal_data).sort_values("Letalidade (%)", ascending=False)
-        st.dataframe(letal_df, use_container_width=True, hide_index=True)
-
+    
+    st.markdown("#### Tabela Cruzada – Top 5 Municípios × Evolução Clínico-Estatística")
+    if modo_ativo == "CSV":
+        if all(c in df_filtrado.columns for c in ["Classificacao", "Municipio", "Evolucao"]):
+            conf_df = df_filtrado[df_filtrado["Classificacao"] == "Confirmados"]
+            top5_mun = conf_df["Municipio"].value_counts().head(5).index.tolist()
+            conf5    = conf_df[conf_df["Municipio"].isin(top5_mun)]
+            cross    = pd.crosstab(conf5["Municipio"], conf5["Evolucao"])
+            st.dataframe(cross, use_container_width=True)
+    else:
+        # Consulta avançada no DW extraindo cruzamento da fato com localidade e classificação
+        sql_cross = """
+            SELECT 
+                l.municipio,
+                c.evolucao,
+                SUM(f.qtd_notificacao) as total
+            FROM dw.fato_notificacao_covid f
+            JOIN dw.dim_localidade l ON l.sk_local = f.sk_local
+            JOIN dw.dim_classificacao c ON c.sk_class = f.sk_class
+            WHERE l.municipio IN (
+                SELECT municipio 
+                FROM mart.v_indicadores_municipais 
+                ORDER BY total_confirmados DESC 
+                LIMIT 5
+            ) AND c.classificacao = 'Confirmados'
+            GROUP BY l.municipio, c.evolucao;
+        """
+        try:
+            df_cross = query_db(sql_cross, engine)
+            df_pivot = df_cross.pivot(index="municipio", columns="evolucao", values="total").fillna(0).astype(int)
+            st.dataframe(df_pivot, use_container_width=True)
+        except Exception as e:
+            st.error(f"Erro ao processar tabela cruzada: {e}")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # TAB 3 · PERFIL EPIDEMIOLÓGICO
 # ═══════════════════════════════════════════════════════════════════════════════
 with tab3:
     col1, col2 = st.columns(2)
-
-    # Exercício 4 – Sexo
+    
     with col1:
-        st.markdown("#### Ex. 4 · Distribuição por Sexo")
-        if "Sexo" in df.columns:
-            sexo_counts = df["Sexo"].value_counts(dropna=True)
+        st.markdown("#### Distribuição por Sexo")
+        if modo_ativo == "CSV":
+            sexo_counts = df_filtrado["Sexo"].value_counts(dropna=True)
             labels_map  = {"F": "Feminino", "M": "Masculino", "I": "Ignorado"}
             labels      = [labels_map.get(x, x) for x in sexo_counts.index]
             fig, ax = plt.subplots(figsize=(5, 4))
@@ -378,176 +494,265 @@ with tab3:
             ax.pie(sexo_counts.values, labels=labels, autopct="%1.1f%%",
                    colors=[PURPLE, ACCENT, GRAY], startangle=90,
                    wedgeprops=wedge_kw, textprops={"fontsize": 11})
-            ax.set_title("Notificações por Sexo")
             fig.tight_layout()
             st.pyplot(fig)
             plt.close(fig)
-
-    # Exercício 5 – Faixa Etária
+        else:
+            # Query agregada rápida na fato do data mart
+            mun_filter_sql = "" if filtro_mun == "Todos" else f"WHERE municipio = '{filtro_mun}'"
+            sql_sex = f"""
+                SELECT sexo, SUM(qtd_notificacoes) as total
+                FROM mart.fato_monitoramento_semanal
+                {mun_filter_sql}
+                GROUP BY sexo;
+            """
+            df_sex = query_db(sql_sex, engine)
+            labels_map = {"F": "Feminino", "M": "Masculino", "I": "Ignorado", "Desconhecido": "Ignorado"}
+            df_sex["sexo_label"] = df_sex["sexo"].map(labels_map).fillna(df_sex["sexo"])
+            
+            fig, ax = plt.subplots(figsize=(5, 4))
+            wedge_kw = {"edgecolor": "#0d1117", "linewidth": 2}
+            ax.pie(df_sex["total"], labels=df_sex["sexo_label"], autopct="%1.1f%%",
+                   colors=[PURPLE, ACCENT, GRAY], startangle=90,
+                   wedgeprops=wedge_kw, textprops={"fontsize": 11})
+            fig.tight_layout()
+            st.pyplot(fig)
+            plt.close(fig)
+            
     with col2:
-        st.markdown("#### Ex. 5 · Casos por Faixa Etária")
-        if "FaixaEtaria" in df.columns:
+        st.markdown("#### Casos por Faixa Etária")
+        if modo_ativo == "CSV":
             ordem = ["0-4","5-9","10-19","20-29","30-39","40-49","50-59","60-69","70-79","80+"]
-            fe = df["FaixaEtaria"].value_counts().reindex(ordem, fill_value=0)
+            fe = df_filtrado["FaixaEtaria"].value_counts().reindex(ordem, fill_value=0)
             fig, ax = plt.subplots(figsize=(6, 3.8))
             cores = [DANGER if v == fe.max() else ACCENT for v in fe.values]
             bars = ax.bar(fe.index, fe.values, color=cores)
             for bar, val in zip(bars, fe.values):
                 ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + max(fe.values) * 0.01,
                         f"{val:,}", ha="center", fontsize=8, color=GRAY)
-            ax.set_xlabel("Faixa Etária")
-            ax.set_ylabel("Notificações")
-            ax.set_title("Notificações por Faixa Etária")
-            ax.grid(axis="y")
+            plt.xticks(rotation=30)
+            fig.tight_layout()
+            st.pyplot(fig)
+            plt.close(fig)
+        else:
+            mun_filter_sql = "" if filtro_mun == "Todos" else f"WHERE municipio = '{filtro_mun}'"
+            sql_age = f"""
+                SELECT faixa_etaria, SUM(qtd_notificacoes) as total
+                FROM mart.fato_monitoramento_semanal
+                {mun_filter_sql}
+                GROUP BY faixa_etaria;
+            """
+            fe = query_db(sql_age, engine)
+            
+            # Ordena a faixa etária de forma lógica
+            ordem = ["0-4","5-9","10-19","20-29","30-39","40-49","50-59","60-69","70-79","80+","Desconhecida"]
+            fe["faixa_etaria"] = pd.Categorical(fe["faixa_etaria"], categories=ordem, ordered=True)
+            fe = fe.sort_values("faixa_etaria")
+            
+            fig, ax = plt.subplots(figsize=(6, 3.8))
+            cores = [DANGER if v == fe["total"].max() else ACCENT for v in fe["total"]]
+            bars = ax.bar(fe["faixa_etaria"].astype(str), fe["total"], color=cores)
+            for bar, val in zip(bars, fe["total"]):
+                ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + fe["total"].max() * 0.01,
+                        f"{val:,}", ha="center", fontsize=8, color=GRAY)
             plt.xticks(rotation=30)
             fig.tight_layout()
             st.pyplot(fig)
             plt.close(fig)
 
-            pico_faixa = fe.idxmax()
-            st.info(f"📌 Maior volume: faixa **{pico_faixa}** com **{fe.max():,}** notificações.")
-
-
 # ═══════════════════════════════════════════════════════════════════════════════
-# TAB 4 · CLÍNICO
+# TAB 4 · CLÍNICO (DW)
 # ═══════════════════════════════════════════════════════════════════════════════
 with tab4:
     col1, col2 = st.columns(2)
-
-    # Exercício 7 – Sintomas
+    
     with col1:
-        st.markdown("#### Ex. 7 · Sintomas mais Frequentes")
-        cols_sint = {
-            "Febre": "Febre",
-            "DificuldadeRespiratoria": "Dif. Respiratória",
-            "Tosse": "Tosse",
-            "Coriza": "Coriza",
-            "DorGarganta": "Dor de Garganta",
-            "Diarreia": "Diarreia",
-            "Cefaleia": "Cefaleia",
-        }
-        sint_data = {nome: (df[col] == "Sim").sum()
-                     for col, nome in cols_sint.items() if col in df.columns}
-        if sint_data:
-            sint_s = pd.Series(sint_data).sort_values(ascending=True)
-            fig, ax = plt.subplots(figsize=(6, 4))
-            n = len(sint_s)
-            cores = plt.cm.YlOrRd(np.linspace(0.3, 0.9, n))
-            bars = ax.barh(sint_s.index, sint_s.values, color=cores)
-            for bar, val in zip(bars, sint_s.values):
-                ax.text(bar.get_width() + max(sint_s.values) * 0.01,
-                        bar.get_y() + bar.get_height() / 2,
-                        f"{val:,}", va="center", fontsize=9, color=GRAY)
-            ax.set_xlabel("Registros com 'Sim'")
-            ax.set_title("Sintomas por Frequência")
-            ax.grid(axis="x")
-            fig.tight_layout()
-            st.pyplot(fig)
-            plt.close(fig)
-
-    # Exercício 8 – Comorbidades nos óbitos
-    with col2:
-        st.markdown("#### Ex. 8 · Comorbidades nos Óbitos COVID")
-        cols_comor = {
-            "ComorbidadePulmao":    "Doença Pulmonar",
-            "ComorbidadeCardio":    "Cardiovascular",
-            "ComorbidadeRenal":     "Doença Renal",
-            "ComorbidadeDiabetes":  "Diabetes",
-            "ComorbidadeTabagismo": "Tabagismo",
-            "ComorbidadeObesidade": "Obesidade",
-        }
-        if "Evolucao" in df.columns:
-            obitos_df = df[df["Evolucao"] == "Óbito pelo COVID-19"]
-            comor_data = {nome: (obitos_df[col] == "Sim").sum()
-                          for col, nome in cols_comor.items() if col in obitos_df.columns}
-            if comor_data:
-                comor_s = pd.Series(comor_data).sort_values(ascending=True)
+        st.markdown("#### Sintomas mais Frequentes (Sim)")
+        if modo_ativo == "CSV":
+            cols_sint = {
+                "Febre": "Febre", "DificuldadeRespiratoria": "Dif. Respiratória",
+                "Tosse": "Tosse", "Coriza": "Coriza", "DorGarganta": "Dor de Garganta",
+                "Diarreia": "Diarreia", "Cefaleia": "Cefaleia"
+            }
+            sint_data = {nome: (df_filtrado[col] == "Sim").sum()
+                         for col, nome in cols_sint.items() if col in df_filtrado.columns}
+            if sint_data:
+                sint_s = pd.Series(sint_data).sort_values(ascending=True)
                 fig, ax = plt.subplots(figsize=(6, 4))
-                cores = plt.cm.Reds(np.linspace(0.4, 0.9, len(comor_s)))
-                bars  = ax.barh(comor_s.index, comor_s.values, color=cores)
-                for bar, val in zip(bars, comor_s.values):
-                    ax.text(bar.get_width() + max(comor_s.values, default=1) * 0.01,
+                bars = ax.barh(sint_s.index, sint_s.values, color=plt.cm.YlOrRd(np.linspace(0.3, 0.9, len(sint_s))))
+                for bar, val in zip(bars, sint_s.values):
+                    ax.text(bar.get_width() + max(sint_s.values) * 0.01,
                             bar.get_y() + bar.get_height() / 2,
                             f"{val:,}", va="center", fontsize=9, color=GRAY)
-                ax.set_xlabel("Óbitos com a comorbidade")
-                ax.set_title("Comorbidades nos Óbitos por COVID-19")
                 ax.grid(axis="x")
                 fig.tight_layout()
                 st.pyplot(fig)
                 plt.close(fig)
-
-                top_comor = comor_s.idxmax()
-                st.warning(f"⚠️ **{top_comor}** é a comorbidade mais presente nos óbitos.")
-            else:
-                st.info("Colunas de comorbidade não encontradas nos dados filtrados.")
         else:
-            st.info("Coluna 'Evolucao' não encontrada.")
-
+            # Query direta na dimensão dw.dim_sintomas via DW
+            sql_sint = """
+                SELECT 
+                    SUM(CASE WHEN s.febre = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Febre",
+                    SUM(CASE WHEN s.dif_respiratoria = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Dif. Respiratória",
+                    SUM(CASE WHEN s.tosse = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Tosse",
+                    SUM(CASE WHEN s.coriza = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Coriza",
+                    SUM(CASE WHEN s.dor_garganta = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Dor de Garganta",
+                    SUM(CASE WHEN s.diarreia = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Diarreia",
+                    SUM(CASE WHEN s.cefaleia = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Cefaleia"
+                FROM dw.fato_notificacao_covid f
+                JOIN dw.dim_sintomas s ON s.sk_sint = f.sk_sint;
+            """
+            try:
+                df_sint = query_db(sql_sint, engine)
+                sint_s = df_sint.iloc[0].sort_values(ascending=True)
+                fig, ax = plt.subplots(figsize=(6, 4))
+                bars = ax.barh(sint_s.index, sint_s.values, color=plt.cm.YlOrRd(np.linspace(0.3, 0.9, len(sint_s))))
+                for bar, val in zip(bars, sint_s.values):
+                    ax.text(bar.get_width() + max(sint_s.values) * 0.01,
+                            bar.get_y() + bar.get_height() / 2,
+                            f"{val:,}", va="center", fontsize=9, color=GRAY)
+                ax.grid(axis="x")
+                fig.tight_layout()
+                st.pyplot(fig)
+                plt.close(fig)
+            except Exception as e:
+                st.error(f"Erro ao carregar sintomas do DW: {e}")
+                
+    with col2:
+        st.markdown("#### Comorbidades presentes nos Óbitos por COVID-19")
+        if modo_ativo == "CSV":
+            if "Evolucao" in df_filtrado.columns:
+                obitos_df = df_filtrado[df_filtrado["Evolucao"] == "Óbito pelo COVID-19"]
+                cols_comor = {
+                    "ComorbidadePulmao": "Doença Pulmonar", "ComorbidadeCardio": "Cardiovascular",
+                    "ComorbidadeRenal": "Doença Renal", "ComorbidadeDiabetes": "Diabetes",
+                    "ComorbidadeTabagismo": "Tabagismo", "ComorbidadeObesidade": "Obesidade"
+                }
+                comor_data = {nome: (obitos_df[col] == "Sim").sum()
+                              for col, nome in cols_comor.items() if col in obitos_df.columns}
+                if comor_data:
+                    comor_s = pd.Series(comor_data).sort_values(ascending=True)
+                    fig, ax = plt.subplots(figsize=(6, 4))
+                    bars = ax.barh(comor_s.index, comor_s.values, color=plt.cm.Reds(np.linspace(0.4, 0.9, len(comor_s))))
+                    for bar, val in zip(bars, comor_s.values):
+                        ax.text(bar.get_width() + max(comor_s.values, default=1) * 0.01,
+                                bar.get_y() + bar.get_height() / 2,
+                                f"{val:,}", va="center", fontsize=9, color=GRAY)
+                    ax.grid(axis="x")
+                    fig.tight_layout()
+                    st.pyplot(fig)
+                    plt.close(fig)
+        else:
+            # Query com joins no DW para verificar comorbidade nos óbitos
+            sql_comor = """
+                SELECT 
+                    SUM(CASE WHEN c.com_pulmao = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Doença Pulmonar",
+                    SUM(CASE WHEN c.com_cardio = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Cardiovascular",
+                    SUM(CASE WHEN c.com_renal = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Doença Renal",
+                    SUM(CASE WHEN c.com_diabetes = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Diabetes",
+                    SUM(CASE WHEN c.com_tabagismo = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Tabagismo",
+                    SUM(CASE WHEN c.com_obesidade = 'Sim' THEN f.qtd_notificacao ELSE 0 END) as "Obesidade"
+                FROM dw.fato_notificacao_covid f
+                JOIN dw.dim_comorbidade c ON c.sk_como = f.sk_como
+                JOIN dw.dim_classificacao cl ON cl.sk_class = f.sk_class
+                WHERE cl.evolucao = 'Óbito pelo COVID-19';
+            """
+            try:
+                df_comor = query_db(sql_comor, engine)
+                comor_s = df_comor.iloc[0].sort_values(ascending=True)
+                fig, ax = plt.subplots(figsize=(6, 4))
+                bars = ax.barh(comor_s.index, comor_s.values, color=plt.cm.Reds(np.linspace(0.4, 0.9, len(comor_s))))
+                for bar, val in zip(bars, comor_s.values):
+                    ax.text(bar.get_width() + max(comor_s.values) * 0.01,
+                            bar.get_y() + bar.get_height() / 2,
+                            f"{val:,}", va="center", fontsize=9, color=GRAY)
+                ax.grid(axis="x")
+                fig.tight_layout()
+                st.pyplot(fig)
+                plt.close(fig)
+            except Exception as e:
+                st.error(f"Erro ao carregar comorbidades do DW: {e}")
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# TAB 5 · TEMPORAL
+# TAB 5 · TEMPORAL (DW & Mart)
 # ═══════════════════════════════════════════════════════════════════════════════
 with tab5:
-    st.markdown("#### Ex. 9 · Evolução Temporal das Notificações")
-    if "DataNotificacao" in df.columns:
-        df_temp = df.dropna(subset=["DataNotificacao"]).copy()
-        df_temp["AnoMes"] = df_temp["DataNotificacao"].dt.to_period("M")
-        serie = df_temp.groupby("AnoMes").size().reset_index(name="Notificacoes")
-        serie["AnoMes_str"] = serie["AnoMes"].astype(str)
-
-        # Seletor de granularidade
-        granular = st.radio("Granularidade", ["Mensal", "Trimestral", "Anual"], horizontal=True)
-        if granular == "Trimestral":
-            df_temp["AnoTri"] = df_temp["DataNotificacao"].dt.to_period("Q")
-            serie = df_temp.groupby("AnoTri").size().reset_index(name="Notificacoes")
-            serie["AnoMes_str"] = serie["AnoTri"].astype(str)
-        elif granular == "Anual":
-            df_temp["Ano"] = df_temp["DataNotificacao"].dt.year
-            serie = df_temp.groupby("Ano").size().reset_index(name="Notificacoes")
-            serie["AnoMes_str"] = serie["Ano"].astype(str)
-
-        fig, ax = plt.subplots(figsize=(14, 5))
-        x = np.arange(len(serie))
-        ax.fill_between(x, serie["Notificacoes"], alpha=0.15, color=ACCENT)
-        ax.plot(x, serie["Notificacoes"], color=ACCENT, linewidth=2, marker="o", markersize=4)
-
-        # Marca pico
-        idx_pico = serie["Notificacoes"].idxmax()
-        ax.scatter(idx_pico, serie["Notificacoes"].iloc[idx_pico],
-                   color=DANGER, s=120, zorder=5)
-        ax.annotate(
-            f"Pico\n{serie['AnoMes_str'].iloc[idx_pico]}\n{serie['Notificacoes'].iloc[idx_pico]:,}",
-            xy=(idx_pico, serie["Notificacoes"].iloc[idx_pico]),
-            xytext=(idx_pico, serie["Notificacoes"].iloc[idx_pico] * 1.12),
-            ha="center", fontsize=8, color=DANGER,
-            arrowprops=dict(arrowstyle="->", color=DANGER),
-        )
-
-        tick_step = max(1, len(serie) // 12)
-        ax.set_xticks(x[::tick_step])
-        ax.set_xticklabels(serie["AnoMes_str"].iloc[::tick_step], rotation=45, ha="right")
-        ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v):,}"))
-        ax.set_title("Evolução Temporal das Notificações – COVID-19 ES")
-        ax.set_ylabel("Notificações")
-        ax.grid(axis="y")
-        fig.tight_layout()
-        st.pyplot(fig)
-        plt.close(fig)
-
-        # Top meses
-        st.markdown("##### Top 10 Períodos com Mais Notificações")
-        top_periodos = serie.nlargest(10, "Notificacoes")[["AnoMes_str", "Notificacoes"]].rename(
-            columns={"AnoMes_str": "Período", "Notificacoes": "Notificações"}
-        )
-        st.dataframe(top_periodos, use_container_width=True, hide_index=True)
+    st.markdown("#### Evolução Temporal das Notificações")
+    if modo_ativo == "CSV":
+        if "DataNotificacao" in df_filtrado.columns:
+            df_temp = df_filtrado.dropna(subset=["DataNotificacao"]).copy()
+            df_temp["AnoMes"] = df_temp["DataNotificacao"].dt.to_period("M")
+            serie = df_temp.groupby("AnoMes").size().reset_index(name="Notificacoes")
+            serie["AnoMes_str"] = serie["AnoMes"].astype(str)
+            
+            fig, ax = plt.subplots(figsize=(14, 5))
+            x = np.arange(len(serie))
+            ax.fill_between(x, serie["Notificacoes"], alpha=0.15, color=ACCENT)
+            ax.plot(x, serie["Notificacoes"], color=ACCENT, linewidth=2, marker="o", markersize=4)
+            
+            idx_pico = serie["Notificacoes"].idxmax()
+            ax.scatter(idx_pico, serie["Notificacoes"].iloc[idx_pico], color=DANGER, s=120, zorder=5)
+            ax.annotate(
+                f"Pico\n{serie['AnoMes_str'].iloc[idx_pico]}\n{serie['Notificacoes'].iloc[idx_pico]:,}",
+                xy=(idx_pico, serie["Notificacoes"].iloc[idx_pico]),
+                xytext=(idx_pico, serie["Notificacoes"].iloc[idx_pico] * 1.12),
+                ha="center", fontsize=8, color=DANGER,
+                arrowprops=dict(arrowstyle="->", color=DANGER),
+            )
+            
+            tick_step = max(1, len(serie) // 12)
+            ax.set_xticks(x[::tick_step])
+            ax.set_xticklabels(serie["AnoMes_str"].iloc[::tick_step], rotation=45, ha="right")
+            ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v):,}"))
+            ax.grid(axis="y")
+            fig.tight_layout()
+            st.pyplot(fig)
+            plt.close(fig)
     else:
-        st.info("Coluna 'DataNotificacao' não encontrada.")
+        # PostgreSQL Temporal analysis - query grouped temporal trends from dim_tempo
+        sql_temp = """
+            SELECT 
+                t.ano_mes,
+                SUM(f.qtd_notificacao) as total
+            FROM dw.fato_notificacao_covid f
+            JOIN dw.dim_tempo t ON t.sk_tempo = f.sk_data_notificacao
+            WHERE t.sk_tempo <> -1
+            GROUP BY t.ano_mes
+            ORDER BY t.ano_mes;
+        """
+        try:
+            serie = query_db(sql_temp, engine)
+            fig, ax = plt.subplots(figsize=(14, 5))
+            x = np.arange(len(serie))
+            ax.fill_between(x, serie["total"], alpha=0.15, color=ACCENT)
+            ax.plot(x, serie["total"], color=ACCENT, linewidth=2, marker="o", markersize=4)
+            
+            idx_pico = serie["total"].idxmax()
+            ax.scatter(idx_pico, serie["total"].iloc[idx_pico], color=DANGER, s=120, zorder=5)
+            ax.annotate(
+                f"Pico\n{serie['ano_mes'].iloc[idx_pico]}\n{serie['total'].iloc[idx_pico]:,}",
+                xy=(idx_pico, serie["total"].iloc[idx_pico]),
+                xytext=(idx_pico, serie["total"].iloc[idx_pico] * 1.12),
+                ha="center", fontsize=8, color=DANGER,
+                arrowprops=dict(arrowstyle="->", color=DANGER),
+            )
+            
+            tick_step = max(1, len(serie) // 12)
+            ax.set_xticks(x[::tick_step])
+            ax.set_xticklabels(serie["ano_mes"].iloc[::tick_step], rotation=45, ha="right")
+            ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v):,}"))
+            ax.grid(axis="y")
+            fig.tight_layout()
+            st.pyplot(fig)
+            plt.close(fig)
+        except Exception as e:
+            st.error(f"Erro ao carregar dados temporais do DW: {e}")
 
 # ── Footer ────────────────────────────────────────────────────────────────────
 st.markdown("---")
 st.markdown(
     "<p style='text-align:center; color:#484f58; font-size:0.75rem; font-family:IBM Plex Mono,monospace;'>"
-    "Dashboard BI · COVID-19 Espírito Santo · Dados: coronavirus.es.gov.br"
+    "Dashboard BI · COVID-19 Espírito Santo · Arquitetura Data Warehouse & Data Mart (Unidade 3)"
     "</p>",
     unsafe_allow_html=True
 )
