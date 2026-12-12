@@ -11,11 +11,11 @@ Projeto: Data Warehouse COVID-19 — Espírito Santo
 
 from sqlalchemy import create_engine, text
 
+from config import database_url
+
 # ── Configuração ──────────────────────────────────────────────────────────────
-# Ajuste a connection string conforme seu ambiente
-ENGINE = create_engine(
-    "postgresql+psycopg2://postgres:postgres@localhost:5432/dw_covid"
-)
+# Conexão lida das variáveis DB_* ou do .env (veja .env.example)
+ENGINE = create_engine(database_url())
 
 
 def carregar_dimensao(nome_tabela: str, colunas_origem: list, colunas_destino: list):
