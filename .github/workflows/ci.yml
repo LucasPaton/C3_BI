@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  etl:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: dw_covid
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DB_HOST: localhost
+      DB_PORT: "5432"
+      DB_NAME: dw_covid
+      DB_USER: postgres
+      PGHOST: localhost
+      PGUSER: postgres
+      PGDATABASE: dw_covid
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt pytest
+
+      - name: Schemas e staging (01 sem o CREATE DATABASE, 02 sem o COPY de caminho fixo)
+        run: |
+          grep '^CREATE SCHEMA' sql/01_criar_banco.sql | psql -v ON_ERROR_STOP=1
+          sed '/^\\encoding/,$d' sql/02_staging.sql | psql -v ON_ERROR_STOP=1
+          psql -v ON_ERROR_STOP=1 -c "\copy stg.notificacao_raw FROM 'tests/amostra_microdados.csv' WITH (FORMAT csv, HEADER true, DELIMITER ';', ENCODING 'LATIN1', NULL '')"
+
+      - name: Modelo estrela, dim_tempo, dimensões e fato
+        run: |
+          psql -v ON_ERROR_STOP=1 -f sql/03_modelo_estrela.sql
+          psql -v ON_ERROR_STOP=1 -f sql/04_dim_tempo.sql
+          python etl_dimensoes.py
+          psql -v ON_ERROR_STOP=1 -f sql/06_carga_fato.sql
+
+      - name: Data Mart
+        run: |
+          psql -v ON_ERROR_STOP=1 -f sql/08_data_mart.sql
+          cp tests/dados_demograficos_es.csv .
+          python etl_datamart.py
+          psql -v ON_ERROR_STOP=1 -f sql/07_validacao.sql > /dev/null
+
+      - run: pytest -v tests

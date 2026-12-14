@@ -89,7 +89,7 @@ def main():
             qtd_notificacoes, qtd_confirmados, qtd_obitos, qtd_internados, qtd_curados
         )
         SELECT
-            (t.ano * 100) + t.semana_epidemiologica AS sk_semana,
+            dw.sk_semana_epi(t.data) AS sk_semana,  -- ano epidemiológico, não o civil
             l.municipio,
             p.faixa_etaria,
             p.sexo,
@@ -102,8 +102,8 @@ def main():
         JOIN dw.dim_tempo t ON t.sk_tempo = f.sk_data_notificacao
         JOIN dw.dim_localidade l ON l.sk_local = f.sk_local
         JOIN dw.dim_perfil_paciente p ON p.sk_perfil = f.sk_perfil
-        WHERE t.semana_epidemiologica IS NOT NULL AND t.ano IS NOT NULL
-        GROUP BY (t.ano * 100) + t.semana_epidemiologica, l.municipio, p.faixa_etaria, p.sexo;
+        WHERE t.data IS NOT NULL
+        GROUP BY dw.sk_semana_epi(t.data), l.municipio, p.faixa_etaria, p.sexo;
     """
     executar_query(sql_carga_mart, "Carga na Fato do Data Mart mart.fato_monitoramento_semanal")
     

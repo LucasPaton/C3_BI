@@ -17,6 +17,17 @@
 --   - Permite ordenar datas apenas pela SK, sem join
 --   - É humanamente legível
 
+-- Semana epidemiológica (padrão SINAN/MS): vai de domingo a sábado, e a SE 1 é
+-- a que termina no primeiro sábado do ano com pelo menos 4 dias em janeiro.
+-- Equivale a dizer que a semana pertence ao ano da sua quarta-feira, então o
+-- ano epidemiológico pode diferir do civil (01/01/2021 = SE 53 de 2020).
+-- Retorna AAAASS (ex.: 202053); a semana sozinha é o resto da divisão por 100.
+CREATE OR REPLACE FUNCTION dw.sk_semana_epi(d DATE) RETURNS INT
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT EXTRACT(YEAR FROM q)::INT * 100 + (EXTRACT(DOY FROM q)::INT - 1) / 7 + 1
+    FROM (SELECT d - EXTRACT(DOW FROM d)::INT + 3 AS q) quarta
+$$;
+
 INSERT INTO dw.dim_tempo (
     sk_tempo, data, dia, mes, ano, trimestre,
     nome_mes, dia_semana, ano_mes, eh_fim_de_semana, semana_epidemiologica
@@ -32,7 +43,7 @@ SELECT
     TO_CHAR(d, 'TMDay'),
     TO_CHAR(d, 'YYYY-MM'),
     EXTRACT(ISODOW FROM d) >= 6,
-    EXTRACT(WEEK FROM d)::SMALLINT
+    (dw.sk_semana_epi(d::DATE) % 100)::SMALLINT
 FROM generate_series('2020-01-01'::DATE, '2026-12-31'::DATE, '1 day'::INTERVAL) d;
 
 -- Verificação
