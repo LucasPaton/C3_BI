@@ -1,6 +1,7 @@
 # ── Dados ──────────────────────────────────────────────
 MICRODADOS.csv
 *.csv
+!tests/*.csv
 
 # ── Documentos do tutorial ────────────────────────────
 tutorial_dw_covid.pdf
