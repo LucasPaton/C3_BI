@@ -5,6 +5,7 @@ import matplotlib.ticker as mticker
 import numpy as np
 import os
 from sqlalchemy import URL, create_engine, text
+from sqlalchemy.engine import Engine
 
 from config import config_db
 
@@ -112,10 +113,12 @@ def obter_engine_db(host, port, dbname, user, password):
                      host=host, port=int(port), database=dbname)
     return create_engine(url)
 
-@st.cache_data(show_spinner=False)
-def query_db(sql_query: str, _engine) -> pd.DataFrame:
-    with _engine.connect() as conn:
-        df = pd.read_sql(sql_query, conn)
+# A chave do cache inclui a URL do banco (sem a senha): trocar de banco na mesma
+# sessão não devolve o resultado do banco anterior.
+@st.cache_data(show_spinner=False, hash_funcs={Engine: lambda e: str(e.url)})
+def query_db(sql_query: str, engine: Engine, params: dict | None = None) -> pd.DataFrame:
+    with engine.connect() as conn:
+        df = pd.read_sql(text(sql_query), conn, params=params)
     return df
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
@@ -503,14 +506,14 @@ with tab3:
             plt.close(fig)
         else:
             # Query agregada rápida na fato do data mart
-            mun_filter_sql = "" if filtro_mun == "Todos" else f"WHERE municipio = '{filtro_mun}'"
+            mun_filter_sql = "" if filtro_mun == "Todos" else "WHERE municipio = :mun"
             sql_sex = f"""
                 SELECT sexo, SUM(qtd_notificacoes) as total
                 FROM mart.fato_monitoramento_semanal
                 {mun_filter_sql}
                 GROUP BY sexo;
             """
-            df_sex = query_db(sql_sex, engine)
+            df_sex = query_db(sql_sex, engine, {"mun": filtro_mun})
             labels_map = {"F": "Feminino", "M": "Masculino", "I": "Ignorado", "Desconhecido": "Ignorado"}
             df_sex["sexo_label"] = df_sex["sexo"].map(labels_map).fillna(df_sex["sexo"])
             
@@ -539,14 +542,14 @@ with tab3:
             st.pyplot(fig)
             plt.close(fig)
         else:
-            mun_filter_sql = "" if filtro_mun == "Todos" else f"WHERE municipio = '{filtro_mun}'"
+            mun_filter_sql = "" if filtro_mun == "Todos" else "WHERE municipio = :mun"
             sql_age = f"""
                 SELECT faixa_etaria, SUM(qtd_notificacoes) as total
                 FROM mart.fato_monitoramento_semanal
                 {mun_filter_sql}
                 GROUP BY faixa_etaria;
             """
-            fe = query_db(sql_age, engine)
+            fe = query_db(sql_age, engine, {"mun": filtro_mun})
             
             # Ordena a faixa etária de forma lógica
             ordem = ["0-4","5-9","10-19","20-29","30-39","40-49","50-59","60-69","70-79","80+","Desconhecida"]
