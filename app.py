@@ -4,7 +4,9 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
 import os
-from sqlalchemy import create_engine, text
+from sqlalchemy import URL, create_engine, text
+
+from config import config_db
 
 # ── Configuração da página ────────────────────────────────────────────────────
 st.set_page_config(
@@ -106,7 +108,8 @@ def carregar_dados_csv(caminho: str, taxa: float, seed: int) -> pd.DataFrame:
 
 # ── Funções para Modo PostgreSQL (DW & Data Mart) ─────────────────────────────
 def obter_engine_db(host, port, dbname, user, password):
-    url = f"postgresql+psycopg2://{user}:{password}@{host}:{port}/{dbname}"
+    url = URL.create("postgresql+psycopg2", username=user, password=password,
+                     host=host, port=int(port), database=dbname)
     return create_engine(url)
 
 @st.cache_data(show_spinner=False)
@@ -137,11 +140,12 @@ with st.sidebar:
         carregar = st.button("🔄 Carregar dados do CSV", use_container_width=True)
     else:
         st.markdown("### 🗄️ Conexão PostgreSQL (DW / Mart)")
-        db_host = st.text_input("Host", value="localhost")
-        db_port = st.text_input("Porta", value="5432")
-        db_name = st.text_input("Banco de Dados", value="dw_covid")
-        db_user = st.text_input("Usuário", value="postgres")
-        db_pass = st.text_input("Senha", type="password", value="postgres")
+        cfg = config_db()
+        db_host = st.text_input("Host", value=cfg["DB_HOST"])
+        db_port = st.text_input("Porta", value=cfg["DB_PORT"])
+        db_name = st.text_input("Banco de Dados", value=cfg["DB_NAME"])
+        db_user = st.text_input("Usuário", value=cfg["DB_USER"])
+        db_pass = st.text_input("Senha", type="password", value=cfg["DB_PASS"])
         carregar = st.button("🔌 Conectar ao Banco", use_container_width=True)
 
 # ── Estado de sessão ──────────────────────────────────────────────────────────

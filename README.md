@@ -98,13 +98,13 @@ Dashboard:
 streamlit run app.py
 ```
 
-Na barra lateral, escolha o **Modo Data Mart (PostgreSQL)** (host, porta, banco, usuário e senha; padrão `localhost:5432`, `dw_covid`, `postgres`) ou o **Modo CSV (Amostra Local)**, que não exige banco.
+Na barra lateral, escolha o **Modo Data Mart (PostgreSQL)** (host, porta, banco, usuário e senha, já preenchidos a partir do `.env`) ou o **Modo CSV (Amostra Local)**, que não exige banco.
 
 ### Problemas comuns
 
 - **`psql` não encontrado**: adicione a pasta `bin` do PostgreSQL ao `PATH`.
 - **Erro no `COPY` da staging**: o caminho do CSV em `02_staging.sql` precisa ser absoluto e legível pelo servidor PostgreSQL.
-- **Falha de conexão nos scripts Python**: a connection string está fixa em `etl_dimensoes.py` e `etl_datamart.py` (`postgres:postgres@localhost:5432/dw_covid`); edite se o seu ambiente for diferente.
+- **Falha de conexão nos scripts Python**: copie `.env.example` para `.env` e ajuste `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` e `DB_PASS` (ou defina essas variáveis no ambiente). Sem `.env`, o padrão é `postgres:postgres@localhost:5432/dw_covid`.
 - **`etl_datamart.py` diz que o CSV não foi encontrado**: rode o script da raiz do projeto, com `dados_demograficos_es.csv` ali.
 - **`Activate.ps1` bloqueado no PowerShell**: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
@@ -117,7 +117,8 @@ C3_BI/
 ├── etl_datamart.py                 # 2ª fonte, dimensão de população e fato do Data Mart
 ├── atividade_bi_covid19_es.ipynb   # análise exploratória
 ├── requirements.txt
-├── .env.example                    # modelo de variáveis de conexão (ainda não lido pelo código)
+├── config.py                       # conexão lida das variáveis DB_* ou do .env
+├── .env.example                    # modelo do .env (copie para .env)
 └── sql/
     ├── 01_criar_banco.sql          # banco dw_covid e schemas
     ├── 02_staging.sql              # staging + COPY

@@ -17,10 +17,10 @@ import pandas as pd
 from sqlalchemy import create_engine, text
 from tqdm import tqdm
 
-# Configuração de conexão
-# A connection string pode ser lida de variáveis de ambiente futuramente
-DB_CONN = "postgresql+psycopg2://postgres:postgres@localhost:5432/dw_covid"
-ENGINE = create_engine(DB_CONN)
+from config import database_url
+
+# Conexão lida das variáveis DB_* ou do .env (veja .env.example)
+ENGINE = create_engine(database_url())
 
 CSV_PATH = "dados_demograficos_es.csv"
 
