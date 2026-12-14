@@ -3,7 +3,10 @@ ETL: Popula as dimensões a partir de stg.notificacao_raw.
 
 Passo 5 do tutorial — opção Python com SQLAlchemy.
 Extrai combinações DISTINCT da staging e insere nas dimensões
-usando ON CONFLICT DO NOTHING para idempotência.
+usando ON CONFLICT DO NOTHING para idempotência. Vazios e NULL viram o rótulo
+"Desconhecido"/"Desconhecida" (mesma limpeza de sql/05_etl_dimensoes_sql.sql):
+como UNIQUE trata NULL como distinto, um NULL na dimensão faria o ON CONFLICT
+nunca disparar e cada reexecução duplicaria linhas.
 
 FAESA — Ciência da Computação — Business Intelligence 2026/1
 Projeto: Data Warehouse COVID-19 — Espírito Santo
@@ -18,13 +21,15 @@ from config import database_url
 ENGINE = create_engine(database_url())
 
 
-def carregar_dimensao(nome_tabela: str, colunas_origem: list, colunas_destino: list):
+def carregar_dimensao(nome_tabela: str, colunas: dict):
     """
-    Extrai combinações distintas da staging e insere na dimensão.
+    Extrai combinações distintas (já limpas) da staging e insere na dimensão.
+    `colunas` mapeia coluna -> rótulo usado quando o valor vem vazio ou NULL.
     Usa ON CONFLICT DO NOTHING para idempotência.
     """
-    col_src = ", ".join(colunas_origem)
-    col_dst = ", ".join(colunas_destino)
+    col_src = ", ".join(f"COALESCE(NULLIF(TRIM({c}),''), '{rotulo}')"
+                        for c, rotulo in colunas.items())
+    col_dst = ", ".join(colunas)
     sql = f"""
         INSERT INTO dw.{nome_tabela} ({col_dst})
         SELECT DISTINCT {col_src}
@@ -36,60 +41,35 @@ def carregar_dimensao(nome_tabela: str, colunas_origem: list, colunas_destino: l
     print(f"[OK] Dimensão {nome_tabela} carregada.")
 
 
+D, DA = "Desconhecido", "Desconhecida"
+
 # ── DIM_LOCALIDADE ────────────────────────────────────────────────────────────
-carregar_dimensao(
-    "dim_localidade",
-    colunas_origem=["municipio", "bairro"],
-    colunas_destino=["municipio", "bairro"]
-)
+carregar_dimensao("dim_localidade", {"municipio": D, "bairro": D})
 
 # ── DIM_CLASSIFICACAO ─────────────────────────────────────────────────────────
-carregar_dimensao(
-    "dim_classificacao",
-    colunas_origem=["classificacao", "evolucao",
-                    "criterio_confirmacao", "status_notificacao"],
-    colunas_destino=["classificacao", "evolucao",
-                     "criterio_confirmacao", "status_notificacao"]
-)
+carregar_dimensao("dim_classificacao", {
+    "classificacao": DA, "evolucao": DA,
+    "criterio_confirmacao": D, "status_notificacao": D})
 
 # ── DIM_PERFIL_PACIENTE ───────────────────────────────────────────────────────
-carregar_dimensao(
-    "dim_perfil_paciente",
-    colunas_origem=["sexo", "faixa_etaria", "raca_cor", "escolaridade",
-                    "gestante", "profissional_saude", "morador_rua",
-                    "possui_deficiencia"],
-    colunas_destino=["sexo", "faixa_etaria", "raca_cor", "escolaridade",
-                     "gestante", "profissional_saude", "morador_rua",
-                     "possui_deficiencia"]
-)
+carregar_dimensao("dim_perfil_paciente", {
+    "sexo": D, "faixa_etaria": DA, "raca_cor": DA, "escolaridade": DA,
+    "gestante": D, "profissional_saude": D, "morador_rua": D,
+    "possui_deficiencia": D})
 
 # ── DIM_SINTOMAS (junk dimension) ────────────────────────────────────────────
-carregar_dimensao(
-    "dim_sintomas",
-    colunas_origem=["febre", "dif_respiratoria", "tosse", "coriza",
-                    "dor_garganta", "diarreia", "cefaleia"],
-    colunas_destino=["febre", "dif_respiratoria", "tosse", "coriza",
-                     "dor_garganta", "diarreia", "cefaleia"]
-)
+carregar_dimensao("dim_sintomas", dict.fromkeys(
+    ["febre", "dif_respiratoria", "tosse", "coriza",
+     "dor_garganta", "diarreia", "cefaleia"], D))
 
 # ── DIM_COMORBIDADE (junk dimension) ─────────────────────────────────────────
-carregar_dimensao(
-    "dim_comorbidade",
-    colunas_origem=["com_pulmao", "com_cardio", "com_renal",
-                    "com_diabetes", "com_tabagismo", "com_obesidade"],
-    colunas_destino=["com_pulmao", "com_cardio", "com_renal",
-                     "com_diabetes", "com_tabagismo", "com_obesidade"]
-)
+carregar_dimensao("dim_comorbidade", dict.fromkeys(
+    ["com_pulmao", "com_cardio", "com_renal",
+     "com_diabetes", "com_tabagismo", "com_obesidade"], D))
 
 # ── DIM_TESTE ─────────────────────────────────────────────────────────────────
-carregar_dimensao(
-    "dim_teste",
-    colunas_origem=["tipo_teste_rapido", "resultado_rt_pcr",
-                    "resultado_teste_rap", "resultado_sorologia",
-                    "resultado_sorol_igg"],
-    colunas_destino=["tipo_teste_rapido", "resultado_rt_pcr",
-                     "resultado_teste_rap", "resultado_sorologia",
-                     "resultado_sorol_igg"]
-)
+carregar_dimensao("dim_teste", dict.fromkeys(
+    ["tipo_teste_rapido", "resultado_rt_pcr", "resultado_teste_rap",
+     "resultado_sorologia", "resultado_sorol_igg"], D))
 
 print("\n✅ Todas as dimensões foram carregadas com sucesso!")
