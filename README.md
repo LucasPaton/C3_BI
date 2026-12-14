@@ -2,6 +2,7 @@
 
 Pipeline de BI que leva as notificações de COVID-19 do ES de CSV bruto a um Data Warehouse em PostgreSQL (modelo estrela), um Data Mart de vigilância e um dashboard Streamlit.
 
+[![CI](https://github.com/LucasPaton/C3_BI/actions/workflows/ci.yml/badge.svg)](https://github.com/LucasPaton/C3_BI/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14%2B-4169E1?logo=postgresql&logoColor=white)
 ![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B?logo=streamlit&logoColor=white)
@@ -184,15 +185,24 @@ SELECT CAST(TO_CHAR(d, 'YYYYMMDD') AS INT), d,
        EXTRACT(DAY FROM d)::SMALLINT, EXTRACT(MONTH FROM d)::SMALLINT,
        EXTRACT(YEAR FROM d)::SMALLINT, EXTRACT(QUARTER FROM d)::SMALLINT,
        TO_CHAR(d, 'TMMonth'), TO_CHAR(d, 'TMDay'), TO_CHAR(d, 'YYYY-MM'),
-       EXTRACT(ISODOW FROM d) >= 6, EXTRACT(WEEK FROM d)::SMALLINT
+       EXTRACT(ISODOW FROM d) >= 6, (dw.sk_semana_epi(d::DATE) % 100)::SMALLINT
 FROM generate_series('2020-01-01'::DATE, '2026-12-31'::DATE, '1 day'::INTERVAL) d;
 ```
 
-- **Limpeza na passagem para o DW** (opção SQL): `COALESCE(NULLIF(TRIM(col), ''), 'Desconhecido')` transforma vazio e nulo num rótulo único antes do `INSERT ... ON CONFLICT (chave natural) DO NOTHING`.
-- **Carga da fato num único `INSERT ... SELECT`**: seis `LEFT JOIN` nas dimensões com `COALESCE(sk, -1)`, datas convertidas com `TO_CHAR(col::DATE, 'YYYYMMDD')`, a data de coleta como a primeira não nula entre 4 colunas, e flags calculadas com cast de booleano, por exemplo `(s.classificacao = 'Confirmados')::INT`. Durações saem de subtração de `DATE` (resultado em dias).
+- **Semana epidemiológica no padrão SINAN/MS**: domingo a sábado, e a SE 1 é a que termina no primeiro sábado do ano com pelo menos 4 dias em janeiro. Na prática, a semana pertence ao ano da sua quarta-feira, e é isso que `dw.sk_semana_epi(data)` calcula, devolvendo `AAAASS`:
+
+```sql
+SELECT EXTRACT(YEAR FROM q)::INT * 100 + (EXTRACT(DOY FROM q)::INT - 1) / 7 + 1
+FROM (SELECT d - EXTRACT(DOW FROM d)::INT + 3 AS q) quarta;   -- 01/01/2021 -> 202053
+```
+
+  O Data Mart usa essa função como `sk_semana`, então o ano da chave é o epidemiológico, não o civil.
+
+- **Limpeza na passagem para o DW** (nas duas opções, SQL e Python): `COALESCE(NULLIF(TRIM(col), ''), 'Desconhecido')` transforma vazio e nulo num rótulo único antes do `INSERT ... ON CONFLICT (chave natural) DO NOTHING`. Como nenhum `NULL` entra na dimensão, o `ON CONFLICT` sempre dispara e reexecutar a carga não duplica linhas.
+- **Carga da fato num único `INSERT ... SELECT`**: seis `LEFT JOIN` nas dimensões, cada coluna com a mesma limpeza da dimensão (campo vazio casa com o membro "Desconhecido" correspondente) e `COALESCE(sk, -1)` como rede de segurança. Datas passam por `dw.data_segura(texto)`, que valida o formato `AAAA-MM-DD` e o dia do mês sem cast nem exceção, e por `dw.sk_data(texto)`, que devolve `-1` para data vazia, inválida ou fora da `dim_tempo`; uma linha ruim não derruba mais a carga. A data de coleta é a primeira não nula entre 4 colunas, e as flags usam `COALESCE(TRIM(s.classificacao) = 'Confirmados', FALSE)::INT` para que campo vazio conte 0. Durações saem de subtração de `DATE` (resultado em dias).
 - **Upsert da segunda fonte**: `INSERT ... ON CONFLICT (municipio) DO UPDATE SET populacao = EXCLUDED.populacao, ...`, seguido de `UPDATE dw.dim_localidade ... FROM dw.dim_municipio_populacao` com `UPPER(TRIM())` dos dois lados.
 - **Indicadores na view**, com divisão protegida: `ROUND(100.0 * SUM(qtd_obitos) / NULLIF(SUM(qtd_confirmados), 0), 2)` para letalidade e `100000.0 * SUM(...) / populacao` para incidência e mortalidade.
-- **Consultas do dashboard** no modo PostgreSQL: a visão geral lê `mart.v_indicadores_municipais`; os gráficos de sexo e faixa etária agregam `mart.fato_monitoramento_semanal`; sintomas e comorbidades usam `SUM(CASE WHEN ... = 'Sim' THEN qtd_notificacao ELSE 0 END)` sobre a fato e as junk dimensions; a série temporal agrupa por `dim_tempo.ano_mes`. Resultados ficam em `st.cache_data`.
+- **Consultas do dashboard** no modo PostgreSQL: a visão geral lê `mart.v_indicadores_municipais`; os gráficos de sexo e faixa etária agregam `mart.fato_monitoramento_semanal`; sintomas e comorbidades usam `SUM(CASE WHEN ... = 'Sim' THEN qtd_notificacao ELSE 0 END)` sobre a fato e as junk dimensions; a série temporal agrupa por `dim_tempo.ano_mes`. O filtro de município vai como parâmetro ligado (`text()` + `params`), e os resultados ficam em `st.cache_data` com a URL do banco na chave do cache.
 - **Configuração por ambiente**: [`config.py`](config.py) lê `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` e `DB_PASS` com prioridade ambiente > `.env` > padrão, e monta a URL com `sqlalchemy.URL.create`, que escapa senhas com `@`, `:` ou `/`. O próprio arquivo tem um autoteste (`python config.py`).
 
 ## Segurança
@@ -200,7 +210,7 @@ FROM generate_series('2020-01-01'::DATE, '2026-12-31'::DATE, '1 day'::INTERVAL) 
 - Credenciais fora do código: `.env` está no `.gitignore` e só o `.env.example` vai para o repositório.
 - A senha não é concatenada numa string de conexão: `URL.create` faz o escape, e o autoteste confere isso com uma senha cheia de símbolos.
 - No dashboard, o campo de senha usa `type="password"`.
-- O que o projeto **não** faz: as consultas por município no dashboard montam o `WHERE` com f-string em vez de parâmetro ligado. O valor vem de uma lista carregada do próprio banco, mas o certo seria `text()` com bind (ver Limitações).
+- As consultas do dashboard filtradas por município usam parâmetro ligado (`WHERE municipio = :mun`), sem f-string; o CI roda o app com um município que tem apóstrofo no nome.
 
 ## Stack
 
@@ -248,7 +258,7 @@ psql -U postgres -d dw_covid -f sql/02_staging.sql
 psql -U postgres -d dw_covid -f sql/03_modelo_estrela.sql
 psql -U postgres -d dw_covid -f sql/04_dim_tempo.sql
 python etl_dimensoes.py                                       # opção A
-psql -U postgres -d dw_covid -f sql/05_etl_dimensoes_sql.sql  # opção B (use só uma; recomendada, ver Limitações)
+psql -U postgres -d dw_covid -f sql/05_etl_dimensoes_sql.sql  # opção B (use uma das duas; o resultado é o mesmo)
 psql -U postgres -d dw_covid -f sql/06_carga_fato.sql
 psql -U postgres -d dw_covid -f sql/07_validacao.sql          # opcional: testes e OLAP
 psql -U postgres -d dw_covid -f sql/08_data_mart.sql
@@ -274,14 +284,15 @@ Na barra lateral, escolha o **Modo Data Mart (PostgreSQL)** (host, porta, banco,
 
 ## Testes
 
-Não há suíte automatizada. A validação é feita em SQL e no autoteste da configuração:
+O workflow [`ci.yml`](.github/workflows/ci.yml) roda a cada push na `main` e em todo pull request: sobe um `postgres:16` como service container, cria os schemas, carrega na staging a amostra sintética [`tests/amostra_microdados.csv`](tests/amostra_microdados.csv) (30 linhas em LATIN1, com campos vazios, datas inválidas e virada de ano), executa `03`, `04`, `etl_dimensoes.py`, `06`, `08`, `etl_datamart.py` e `07`, e então o pytest de [`tests/test_etl.py`](tests/test_etl.py). Ele confere:
 
-```bash
-python config.py                                       # monta a URL e confere o escape da senha
-psql -U postgres -d dw_covid -f sql/07_validacao.sql   # FKs nulas, staging x fato, cardinalidades e 5 consultas OLAP
-```
+- a semana epidemiológica em datas conhecidas (01/01/2021 = SE 53 de 2020; 03/01/2021 = SE 1 de 2021; 01/01/2022 = SE 52 de 2021) e as chaves `AAAASS` do Data Mart;
+- `dw.data_segura` com datas válidas, 29/02 em ano bissexto e não bissexto, 31/04, mês 13, formato `dd/mm/aaaa`, lixo e vazio;
+- staging x fato com 30 linhas, datas inválidas ou fora da `dim_tempo` em `-1`, e campos vazios caindo no rótulo "Desconhecido" (só a linha com todas as colunas da dimensão vazias vai para `-1`);
+- idempotência: rodar `etl_dimensoes.py` de novo e depois `05_etl_dimensoes_sql.sql` não muda a contagem de nenhuma dimensão;
+- o dashboard, via `streamlit.testing`, conectando ao banco e filtrando por `MUNICIPIO D'OESTE` sem exceção.
 
-O teste principal de `07_validacao.sql` compara `COUNT(*)` da staging com o da fato: como a carga usa `LEFT JOIN`, os dois têm de bater.
+Localmente, com um PostgreSQL de teste carregado do mesmo jeito: `pytest -v tests`. O autoteste da configuração continua em `python config.py`, e `sql/07_validacao.sql` segue como checagem manual sobre a base completa.
 
 ## Estrutura do projeto
 
@@ -294,6 +305,11 @@ C3_BI/
 ├── requirements.txt
 ├── config.py                       # conexão lida das variáveis DB_* ou do .env
 ├── .env.example                    # modelo do .env (copie para .env)
+├── .github/workflows/ci.yml        # PostgreSQL 16 + ETL na amostra + pytest
+├── tests/
+│   ├── amostra_microdados.csv      # 30 notificações sintéticas (LATIN1)
+│   ├── dados_demograficos_es.csv   # população sintética para o etl_datamart.py
+│   └── test_etl.py                 # asserts sobre o banco carregado
 └── sql/
     ├── 01_criar_banco.sql          # banco dw_covid e schemas
     ├── 02_staging.sql              # staging + COPY
@@ -307,7 +323,7 @@ C3_BI/
 
 ## Decisões técnicas
 
-- **Staging toda em TEXT** em vez de tipar no `COPY`: a carga bruta nunca falha por tipo e o dado original fica disponível para reprocessar. Custo: a conversão acontece depois, e uma data malformada derruba a carga da fato inteira.
+- **Staging toda em TEXT** em vez de tipar no `COPY`: a carga bruta nunca falha por tipo e o dado original fica disponível para reprocessar. Custo: a conversão acontece depois e precisa ser defensiva (`dw.data_segura`), e uma data malformada vira "Desconhecida" em vez de ser recuperada.
 - **Junk dimensions para sintomas e comorbidades** em vez de 13 colunas de flag na fato: a fato fica estreita e as combinações reais são poucas. Custo: perguntar por um sintoma isolado exige `CASE` sobre a dimensão.
 - **Chave de tempo `YYYYMMDD`** (smart key) em vez de `SERIAL`: legível, ordenável sem join e calculável direto da data na carga da fato, sem lookup. Custo: a dimensão precisa cobrir todo o intervalo de antemão (2020 a 2026).
 - **Membro `-1` com `LEFT JOIN`** em vez de `INNER JOIN`: nenhuma notificação se perde na carga, e a contagem staging x fato bate. Custo: linhas que não casam ficam agrupadas como "Desconhecido" sem aviso.
@@ -315,12 +331,10 @@ C3_BI/
 
 ## Limitações conhecidas
 
-- **`semana_epidemiologica` é a semana ISO**: `EXTRACT(WEEK FROM d)` começa na segunda-feira, e a semana epidemiológica oficial começa no domingo. Além disso, `sk_semana = ano * 100 + semana` mistura o ano civil com a semana ISO, então 1º/01/2021 vira `202153`.
-- **Junções da fato usam o valor bruto**: em `06_carga_fato.sql`, só `bairro` passa por `COALESCE(NULLIF(TRIM()))`. As demais colunas são comparadas sem tratamento, então uma linha com qualquer campo vazio numa dimensão não casa com o membro "Desconhecido" correspondente e cai na SK `-1`.
-- **A opção A (`etl_dimensoes.py`) não limpa os valores**: insere o `DISTINCT` cru, com `NULL`. Como `UNIQUE` no PostgreSQL trata `NULL` como distinto, o `ON CONFLICT` não dispara para essas linhas e reexecutar o script duplica combinações com campo nulo. A opção B (SQL) não tem esse problema.
-- `data_notificacao` e `data_cadastro` são convertidas com `::DATE` sem `NULLIF`; um valor vazio ou inválido faz o `INSERT` da fato falhar.
-- O dashboard monta o filtro de município com f-string; trocar por parâmetro ligado (`text()` + `params`).
-- `query_db` cacheia pelo texto da consulta e ignora o engine; trocar de banco na mesma sessão pode mostrar resultado antigo.
+- A `dim_tempo` cobre de 2020-01-01 a 2026-12-31; datas fora disso vão para a SK `-1` (e para fora do Data Mart).
+- Datas só são aceitas no formato `AAAA-MM-DD` do CSV oficial; outro formato vira "Desconhecida" em vez de ser interpretado.
+- A ordem das faixas etárias no gráfico do dashboard é uma lista fixa (`0-4`, `5-9`, ..., `80+`); um rótulo fora dela não é tratado.
+- O CI valida o pipeline com 30 linhas sintéticas; o desempenho com os ~5 milhões de linhas reais não é medido.
 
 ## Autor
 
