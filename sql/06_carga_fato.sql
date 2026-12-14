@@ -79,11 +79,13 @@ SELECT
 
     -- ── MEDIDAS ──
     1                                               AS qtd_notificacao,
-    (s.classificacao = 'Confirmados')::INT          AS flag_confirmado,
-    (s.evolucao = 'Óbito pelo COVID-19')::INT       AS flag_obito_covid,
-    (s.ficou_internado = 'Sim')::INT                AS flag_internado,
-    (s.evolucao = 'Cura')::INT                      AS flag_cura,
-    NULLIF(SPLIT_PART(s.idade_na_notificacao, ' anos', 1),'')::INT
+    -- COALESCE(..., FALSE): campo vazio conta 0 em vez de NULL (as flags são NOT NULL)
+    COALESCE(TRIM(s.classificacao) = 'Confirmados', FALSE)::INT     AS flag_confirmado,
+    COALESCE(TRIM(s.evolucao) = 'Óbito pelo COVID-19', FALSE)::INT  AS flag_obito_covid,
+    COALESCE(TRIM(s.ficou_internado) = 'Sim', FALSE)::INT           AS flag_internado,
+    COALESCE(TRIM(s.evolucao) = 'Cura', FALSE)::INT                 AS flag_cura,
+    -- '35 anos, 2 meses, 1 dias' -> 35; formato inesperado vira NULL
+    SUBSTRING(s.idade_na_notificacao FROM '^\s*(\d{1,3}) anos')::INT
                                                     AS idade_anos,
     dw.data_segura(s.data_encerramento)
         - dw.data_segura(s.data_notificacao)        AS dias_notif_encerramento,

@@ -123,3 +123,10 @@ def test_app_filtro_municipio_com_aspas():
     assert "MUNICIPIO D'OESTE" in mun.options
     mun.set_value("MUNICIPIO D'OESTE").run()
     assert not at.exception, at.exception
+
+
+def test_flags_e_idade_com_campos_vazios():
+    # classificação/evolução vazias contam 0 (antes: NULL numa coluna NOT NULL abortava a carga)
+    assert valor("SELECT SUM(flag_obito_covid) FROM dw.fato_notificacao_covid") == 1
+    assert valor("SELECT SUM(flag_confirmado) FROM dw.fato_notificacao_covid") == 28
+    assert valor("SELECT COUNT(*) FROM dw.fato_notificacao_covid WHERE idade_anos IS NULL") == 1
