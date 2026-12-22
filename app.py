@@ -241,7 +241,7 @@ if modo_ativo == "CSV":
         if not datas_validas.empty:
             d_min = datas_validas.min().date()
             d_max = datas_validas.max().date()
-            intervalo = st.date_input("Período", value=(d_min, d_max), min_value=d_min, max_value=d_max)
+            intervalo = st.date_input("Período", value=(d_min, d_max), min_value=d_min, max_value=d_max, format="DD/MM/YYYY")
         else:
             intervalo = None
 
@@ -370,7 +370,13 @@ with tab1:
     with col_b:
         st.markdown("#### Visualização dos Primeiros Dados")
         if modo_ativo == "CSV":
-            st.dataframe(df_filtrado.head(20), use_container_width=True)
+            colunas = {"DataNotificacao": "Notificação", "Municipio": "Município",
+                       "Classificacao": "Classificação",
+                       "FaixaEtaria": "Faixa etária"}
+            previa = df_filtrado.head(20)[list(colunas)].rename(columns=colunas)
+            previa["Notificação"] = previa["Notificação"].dt.strftime("%d/%m/%Y")
+            previa = previa.astype(object).where(previa.notna(), "—")
+            st.dataframe(previa, use_container_width=True, hide_index=True)
         else:
             st.dataframe(df_ind_fil.sort_values(by="total_confirmados", ascending=False).head(20), use_container_width=True, hide_index=True)
 
