@@ -1,0 +1,213 @@
+# Detalhes técnicos
+
+Complemento do [README](../README.md).
+
+## Modelo de dados (PostgreSQL)
+
+```mermaid
+erDiagram
+    DIM_TEMPO ||--o{ FATO_NOTIFICACAO_COVID : "6 papeis de data"
+    DIM_LOCALIDADE ||--o{ FATO_NOTIFICACAO_COVID : sk_local
+    DIM_PERFIL_PACIENTE ||--o{ FATO_NOTIFICACAO_COVID : sk_perfil
+    DIM_CLASSIFICACAO ||--o{ FATO_NOTIFICACAO_COVID : sk_class
+    DIM_SINTOMAS ||--o{ FATO_NOTIFICACAO_COVID : sk_sint
+    DIM_COMORBIDADE ||--o{ FATO_NOTIFICACAO_COVID : sk_como
+    DIM_TESTE ||--o{ FATO_NOTIFICACAO_COVID : sk_teste
+    DIM_MUNICIPIO_POPULACAO ||..o{ FATO_MONITORAMENTO_SEMANAL : "municipio por nome"
+    DIM_MUNICIPIO_POPULACAO ||..o{ DIM_LOCALIDADE : "enriquece regiao"
+
+    FATO_NOTIFICACAO_COVID {
+        bigserial sk_fato PK
+        int sk_data_notificacao FK
+        int sk_data_cadastro FK
+        int sk_data_diagnostico FK
+        int sk_data_coleta FK
+        int sk_data_encerramento FK
+        int sk_data_obito FK
+        int sk_local FK
+        int sk_perfil FK
+        int sk_class FK
+        int sk_sint FK
+        int sk_como FK
+        int sk_teste FK
+        smallint qtd_notificacao
+        smallint flag_confirmado
+        smallint flag_obito_covid
+        smallint flag_internado
+        smallint flag_cura
+        smallint idade_anos
+        int dias_notif_encerramento
+        int dias_notif_obito
+    }
+    DIM_TEMPO {
+        int sk_tempo PK "YYYYMMDD, -1 desconhecido"
+        date data
+        char ano_mes
+        boolean eh_fim_de_semana
+        smallint semana_epidemiologica
+    }
+    DIM_LOCALIDADE {
+        serial sk_local PK
+        varchar municipio UK
+        varchar bairro UK
+        varchar regiao_es
+        varchar macrorregiao
+    }
+    DIM_PERFIL_PACIENTE {
+        serial sk_perfil PK
+        varchar sexo
+        varchar faixa_etaria
+        varchar raca_cor
+        varchar escolaridade
+    }
+    DIM_CLASSIFICACAO {
+        serial sk_class PK
+        varchar classificacao
+        varchar evolucao
+        varchar criterio_confirmacao
+        varchar status_notificacao
+    }
+    DIM_SINTOMAS {
+        serial sk_sint PK
+        varchar febre
+        varchar tosse
+        varchar dif_respiratoria
+    }
+    DIM_COMORBIDADE {
+        serial sk_como PK
+        varchar com_cardio
+        varchar com_diabetes
+        varchar com_obesidade
+    }
+    DIM_TESTE {
+        serial sk_teste PK
+        varchar resultado_rt_pcr
+        varchar tipo_teste_rapido
+    }
+    DIM_MUNICIPIO_POPULACAO {
+        varchar municipio PK
+        int populacao
+        varchar regiao_saude
+        varchar macrorregiao
+    }
+    FATO_MONITORAMENTO_SEMANAL {
+        int sk_semana PK "YYYYWW"
+        varchar municipio PK
+        varchar faixa_etaria PK
+        varchar sexo PK
+        int qtd_notificacoes
+        int qtd_confirmados
+        int qtd_obitos
+        int qtd_internados
+        int qtd_curados
+    }
+```
+
+As linhas sólidas são `FOREIGN KEY` de verdade (`REFERENCES ... NOT NULL`); as tracejadas são junções lógicas por nome do município, sem constraint. Algumas dimensões mostram só parte das colunas.
+
+O que o DDL ([`03_modelo_estrela.sql`](../sql/03_modelo_estrela.sql) e [`08_data_mart.sql`](../sql/08_data_mart.sql)) define:
+
+- **Grão da fato**: uma notificação, ou seja, uma linha do CSV vira uma linha da fato.
+- **Chaves substitutas**: `SERIAL` nas dimensões, `BIGSERIAL` na fato e `INT` no formato `YYYYMMDD` em `dim_tempo`.
+- **Chave natural com `UNIQUE`** em cada dimensão (ex.: `UNIQUE (municipio, bairro)`), que é o alvo do `ON CONFLICT`.
+- **Membro "Desconhecido" com SK `-1`** em todas as dimensões, inserido no DDL. Toda FK da fato é `NOT NULL`, e o que não casa vai para `-1`.
+- **Índices B-tree** nas FKs mais filtradas da fato: `sk_data_notificacao`, `sk_local`, `sk_class` e `sk_perfil`.
+- **Data Mart** com chave primária composta `(sk_semana, municipio, faixa_etaria, sexo)` e duas views (`v_indicadores_municipais`, `v_letalidade_perfil`).
+
+## Fluxo do ETL
+
+```mermaid
+sequenceDiagram
+    participant CSV as MICRODADOS.csv
+    participant STG as schema stg
+    participant DW as schema dw
+    participant PY as etl_datamart.py
+    participant MART as schema mart
+    CSV->>STG: COPY csv com delimitador ponto e virgula e LATIN1
+    STG->>DW: generate_series popula dim_tempo 2020 a 2026
+    STG->>DW: INSERT SELECT DISTINCT nas 6 dimensoes, ON CONFLICT DO NOTHING
+    STG->>DW: INSERT SELECT com LEFT JOIN resolve as SKs da fato
+    PY->>STG: TRUNCATE e to_sql de populacao_raw
+    PY->>DW: upsert em dim_municipio_populacao
+    PY->>DW: UPDATE FROM enriquece regiao em dim_localidade
+    PY->>MART: TRUNCATE e INSERT SELECT GROUP BY semana, municipio, faixa, sexo
+    MART-->>MART: views calculam taxas por 100 mil
+```
+
+## Detalhes de implementação
+
+- **Carga bruta com `COPY`**: a staging tem todas as colunas `TEXT` e recebe o CSV com `COPY ... WITH (FORMAT csv, HEADER true, DELIMITER ';', ENCODING 'LATIN1', NULL '')`. Nada falha por tipo nessa etapa.
+- **Dimensão tempo em SQL puro**, sem laço em Python:
+
+```sql
+INSERT INTO dw.dim_tempo (sk_tempo, data, dia, mes, ano, trimestre,
+    nome_mes, dia_semana, ano_mes, eh_fim_de_semana, semana_epidemiologica)
+SELECT CAST(TO_CHAR(d, 'YYYYMMDD') AS INT), d,
+       EXTRACT(DAY FROM d)::SMALLINT, EXTRACT(MONTH FROM d)::SMALLINT,
+       EXTRACT(YEAR FROM d)::SMALLINT, EXTRACT(QUARTER FROM d)::SMALLINT,
+       TO_CHAR(d, 'TMMonth'), TO_CHAR(d, 'TMDay'), TO_CHAR(d, 'YYYY-MM'),
+       EXTRACT(ISODOW FROM d) >= 6, (dw.sk_semana_epi(d::DATE) % 100)::SMALLINT
+FROM generate_series('2020-01-01'::DATE, '2026-12-31'::DATE, '1 day'::INTERVAL) d;
+```
+
+- **Semana epidemiológica no padrão SINAN/MS**: domingo a sábado, e a SE 1 é a que termina no primeiro sábado do ano com pelo menos 4 dias em janeiro. Na prática, a semana pertence ao ano da sua quarta-feira, e é isso que `dw.sk_semana_epi(data)` calcula, devolvendo `AAAASS`:
+
+```sql
+SELECT EXTRACT(YEAR FROM q)::INT * 100 + (EXTRACT(DOY FROM q)::INT - 1) / 7 + 1
+FROM (SELECT d - EXTRACT(DOW FROM d)::INT + 3 AS q) quarta;   -- 01/01/2021 -> 202053
+```
+
+  O Data Mart usa essa função como `sk_semana`, então o ano da chave é o epidemiológico, não o civil.
+
+- **Limpeza na passagem para o DW** (nas duas opções, SQL e Python): `COALESCE(NULLIF(TRIM(col), ''), 'Desconhecido')` transforma vazio e nulo num rótulo único antes do `INSERT ... ON CONFLICT (chave natural) DO NOTHING`. Como nenhum `NULL` entra na dimensão, o `ON CONFLICT` sempre dispara e reexecutar a carga não duplica linhas.
+- **Carga da fato num único `INSERT ... SELECT`**: seis `LEFT JOIN` nas dimensões, cada coluna com a mesma limpeza da dimensão (campo vazio casa com o membro "Desconhecido" correspondente) e `COALESCE(sk, -1)` como rede de segurança. Datas passam por `dw.data_segura(texto)`, que valida o formato `AAAA-MM-DD` e o dia do mês sem cast nem exceção, e por `dw.sk_data(texto)`, que devolve `-1` para data vazia, inválida ou fora da `dim_tempo`; uma linha ruim não derruba mais a carga. A data de coleta é a primeira não nula entre 4 colunas, e as flags usam `COALESCE(TRIM(s.classificacao) = 'Confirmados', FALSE)::INT` para que campo vazio conte 0. Durações saem de subtração de `DATE` (resultado em dias).
+- **Upsert da segunda fonte**: `INSERT ... ON CONFLICT (municipio) DO UPDATE SET populacao = EXCLUDED.populacao, ...`, seguido de `UPDATE dw.dim_localidade ... FROM dw.dim_municipio_populacao` com `UPPER(TRIM())` dos dois lados.
+- **Indicadores na view**, com divisão protegida: `ROUND(100.0 * SUM(qtd_obitos) / NULLIF(SUM(qtd_confirmados), 0), 2)` para letalidade e `100000.0 * SUM(...) / populacao` para incidência e mortalidade.
+- **Consultas do dashboard** no modo PostgreSQL: a visão geral lê `mart.v_indicadores_municipais`; os gráficos de sexo e faixa etária agregam `mart.fato_monitoramento_semanal`; sintomas e comorbidades usam `SUM(CASE WHEN ... = 'Sim' THEN qtd_notificacao ELSE 0 END)` sobre a fato e as junk dimensions; a série temporal agrupa por `dim_tempo.ano_mes`. O filtro de município vai como parâmetro ligado (`text()` + `params`), e os resultados ficam em `st.cache_data` com a URL do banco na chave do cache.
+- **Configuração por ambiente**: [`config.py`](../config.py) lê `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` e `DB_PASS` com prioridade ambiente > `.env` > padrão, e monta a URL com `sqlalchemy.URL.create`, que escapa senhas com `@`, `:` ou `/`. O próprio arquivo tem um autoteste (`python config.py`).
+
+## Segurança
+
+- Credenciais fora do código: `.env` está no `.gitignore` e só o `.env.example` vai para o repositório.
+- A senha não é concatenada numa string de conexão: `URL.create` faz o escape, e o autoteste confere isso com uma senha cheia de símbolos.
+- No dashboard, o campo de senha usa `type="password"`.
+- As consultas do dashboard filtradas por município usam parâmetro ligado (`WHERE municipio = :mun`), sem f-string; o CI roda o app com um município que tem apóstrofo no nome.
+
+## Problemas comuns
+
+- **`psql` não encontrado**: adicione a pasta `bin` do PostgreSQL ao `PATH`.
+- **Erro no `COPY` da staging**: o caminho do CSV em `02_staging.sql` precisa ser absoluto e legível pelo servidor PostgreSQL.
+- **`CREATE DATABASE` falha por locale**: `01_criar_banco.sql` pede `pt_BR.UTF-8`; se o servidor não tiver esse locale, troque por um disponível (ex.: `C.UTF-8`).
+- **Falha de conexão nos scripts Python**: copie `.env.example` para `.env` e ajuste `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` e `DB_PASS` (ou defina essas variáveis no ambiente). Sem `.env`, o padrão é `postgres:postgres@localhost:5432/dw_covid`.
+- **`etl_datamart.py` diz que o CSV não foi encontrado**: rode o script da raiz do projeto, com `dados_demograficos_es.csv` ali.
+- **`Activate.ps1` bloqueado no PowerShell**: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
+## Estrutura do projeto
+
+```
+C3_BI/
+├── app.py                          # dashboard Streamlit
+├── etl_dimensoes.py                # ETL das dimensões (Python)
+├── etl_datamart.py                 # 2ª fonte, dimensão de população e fato do Data Mart
+├── atividade_bi_covid19_es.ipynb   # análise exploratória
+├── requirements.txt
+├── config.py                       # conexão lida das variáveis DB_* ou do .env
+├── formatos.py                     # números em pt-BR e faixa etária do dashboard
+├── .streamlit/config.toml          # tema escuro do dashboard
+├── .env.example                    # modelo do .env (copie para .env)
+├── .github/workflows/ci.yml        # PostgreSQL 16 + ETL na amostra + pytest
+├── tests/
+│   ├── amostra_microdados.csv      # 30 notificações sintéticas (LATIN1)
+│   ├── dados_demograficos_es.csv   # população sintética para o etl_datamart.py
+│   ├── test_etl.py                 # asserts sobre o banco carregado
+│   └── test_formatos.py            # formatação do dashboard (sem banco)
+└── sql/
+    ├── 01_criar_banco.sql          # banco dw_covid e schemas
+    ├── 02_staging.sql              # staging + COPY
+    ├── 03_modelo_estrela.sql       # DDL das dimensões, da fato e índices
+    ├── 04_dim_tempo.sql            # generate_series de 2020 a 2026
+    ├── 05_etl_dimensoes_sql.sql    # dimensões em SQL puro
+    ├── 06_carga_fato.sql           # carga da fato
+    ├── 07_validacao.sql            # integridade + consultas OLAP
+    └── 08_data_mart.sql            # tabelas e views do Data Mart
+```

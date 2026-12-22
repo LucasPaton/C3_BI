@@ -8,11 +8,11 @@ from sqlalchemy import URL, create_engine, text
 from sqlalchemy.engine import Engine
 
 from config import config_db
+from formatos import br, faixa_curta
 
 # ── Configuração da página ────────────────────────────────────────────────────
 st.set_page_config(
     page_title="COVID-19 ES · Dashboard BI (C3_BI)",
-    page_icon="🦠",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -39,14 +39,14 @@ section[data-testid="stSidebar"] {
 h1, h2, h3, h4 { font-family: 'IBM Plex Mono', monospace; color: #e6edf3; }
 
 /* Métricas */
-[data-testid="metric-container"] {
+[data-testid="metric-container"], [data-testid="stMetric"] {
     background: #161b22;
     border: 1px solid #30363d;
     border-radius: 8px;
     padding: 16px;
 }
-[data-testid="metric-container"] label { color: #8b949e !important; font-size: 12px !important; }
-[data-testid="metric-container"] [data-testid="stMetricValue"] {
+[data-testid="stMetric"] label, [data-testid="metric-container"] label { color: #8b949e !important; font-size: 12px !important; }
+[data-testid="stMetricValue"] {
     color: #58a6ff !important;
     font-family: 'IBM Plex Mono', monospace;
     font-size: 28px !important;
@@ -85,7 +85,7 @@ plt.rcParams.update({
 
 ACCENT    = "#58a6ff"
 ACCENT2   = "#3fb950"
-DANGER    = "#f85149"
+DANGER    = "#f78166"
 WARNING   = "#d29922"
 PURPLE    = "#a371f7"
 GRAY      = "#8b949e"
@@ -123,11 +123,11 @@ def query_db(sql_query: str, engine: Engine, params: dict | None = None) -> pd.D
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
 with st.sidebar:
-    st.markdown("## 🦠 COVID-19 ES")
+    st.markdown("## COVID-19 · ES")
     st.markdown("**Dashboard de Business Intelligence**")
     st.markdown("---")
     
-    st.markdown("### ⚙️ Modo de Operação")
+    st.markdown("### Modo de operação")
     modo = st.radio(
         "Selecione a fonte de dados",
         ["Modo Data Mart (PostgreSQL)", "Modo CSV (Amostra Local)"]
@@ -136,20 +136,20 @@ with st.sidebar:
     st.markdown("---")
 
     if modo == "Modo CSV (Amostra Local)":
-        st.markdown("### 📂 Fonte de Dados CSV")
+        st.markdown("### Fonte de dados CSV")
         caminho_csv = st.text_input("Caminho do arquivo CSV", value="MICRODADOS.csv")
         taxa_amostra = st.slider("Taxa de amostragem (%)", 1, 100, 10, step=1)
         seed_val = st.number_input("Seed aleatória", value=42, step=1)
-        carregar = st.button("🔄 Carregar dados do CSV", use_container_width=True)
+        carregar = st.button("Carregar dados do CSV", use_container_width=True)
     else:
-        st.markdown("### 🗄️ Conexão PostgreSQL (DW / Mart)")
+        st.markdown("### Conexão PostgreSQL (DW / Mart)")
         cfg = config_db()
         db_host = st.text_input("Host", value=cfg["DB_HOST"])
         db_port = st.text_input("Porta", value=cfg["DB_PORT"])
         db_name = st.text_input("Banco de Dados", value=cfg["DB_NAME"])
         db_user = st.text_input("Usuário", value=cfg["DB_USER"])
         db_pass = st.text_input("Senha", type="password", value=cfg["DB_PASS"])
-        carregar = st.button("🔌 Conectar ao Banco", use_container_width=True)
+        carregar = st.button("Conectar ao banco", use_container_width=True)
 
 # ── Estado de sessão ──────────────────────────────────────────────────────────
 if "dados_carregados" not in st.session_state:
@@ -207,17 +207,16 @@ st.markdown("---")
 # ── Tela inicial (sem dados) ──────────────────────────────────────────────────
 if not st.session_state.dados_carregados:
     if st.session_state.erro_con:
-        st.error(f"❌ {st.session_state.erro_con}")
+        st.error(f"{st.session_state.erro_con}")
     
     st.markdown(f"""
     <div style='text-align:center; padding: 60px 20px;'>
-      <div style='font-size:4rem;'>📊</div>
       <h2 style='color:#8b949e;'>Nenhum dado ativo no momento</h2>
-      <p style='color:#484f58;'>
+      <p style='color:#8b949e;'>
         Configure e conecte à sua fonte de dados (<strong>PostgreSQL Data Mart</strong> ou <strong>Arquivo CSV local</strong>) na barra lateral.
       </p>
       <hr style='border-color:#21262d; margin: 30px auto; width:40%;'>
-      <p style='color:#484f58; font-size:0.8rem;'>
+      <p style='color:#8b949e; font-size:0.8rem;'>
         Para usar o modo banco de dados, certifique-se de executar os scripts ETL SQL e Python no seu banco de dados local.
       </p>
     </div>
@@ -231,7 +230,7 @@ if modo_ativo == "CSV":
     df_raw = st.session_state.df_csv
     # Filtros locais para CSV
     with st.sidebar:
-        st.markdown("### 🔍 Filtros Globais")
+        st.markdown("### Filtros globais")
         classificacoes_disp = ["Todas"] + sorted(df_raw["Classificacao"].dropna().unique().tolist())
         filtro_class = st.selectbox("Classificação", classificacoes_disp)
         
@@ -262,7 +261,7 @@ else:
     engine = st.session_state.db_engine
     
     with st.sidebar:
-        st.markdown("### 🔍 Filtros do Banco de Dados")
+        st.markdown("### Filtros do banco de dados")
         
         # Obter municípios disponíveis da dimensão de população
         try:
@@ -283,11 +282,11 @@ else:
 
 # ── Abas do Dashboard ─────────────────────────────────────────────────────────
 tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "📋 Visão Geral",
-    "🏥 Casos & Data Mart",
-    "👥 Perfil Epidemiológico",
-    "🔬 Clínico (DW)",
-    "📈 Temporal (DW & Mart)",
+    "Visão geral",
+    "Casos e Data Mart",
+    "Perfil epidemiológico",
+    "Clínico (DW)",
+    "Temporal (DW e Mart)",
 ])
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -304,13 +303,13 @@ with tab1:
         curas_n  = (df_filtrado.get("Evolucao", pd.Series(dtype=str)) == "Cura").sum()
         taxa_let = (obitos_n / confirmados_n * 100) if confirmados_n > 0 else 0
         
-        c1.metric("Total de Registros (Amostra)", f"{total:,}")
-        c2.metric("Confirmados", f"{confirmados_n:,}")
-        c3.metric("Óbitos COVID", f"{obitos_n:,}")
-        c4.metric("Curas", f"{curas_n:,}")
-        c5.metric("Letalidade", f"{taxa_let:.2f}%")
+        c1.metric("Registros (amostra)", f"{br(total)}")
+        c2.metric("Confirmados", f"{br(confirmados_n)}")
+        c3.metric("Óbitos COVID", f"{br(obitos_n)}")
+        c4.metric("Curas", f"{br(curas_n)}")
+        c5.metric("Letalidade", f"{br(taxa_let, 2)}%")
         
-        st.info("ℹ️ No modo CSV, as taxas epidemiológicas por 100k não estão disponíveis por falta de dados populacionais integrados.")
+        st.info("No modo CSV, as taxas epidemiológicas por 100k não estão disponíveis por falta de dados populacionais integrados.")
     
     else:
         # Carregar do Data Mart view v_indicadores_municipais
@@ -334,18 +333,18 @@ with tab1:
         incidencia_100k = (confirmados_n / total_pop * 100000) if total_pop > 0 else 0
         mortalidade_100k = (obitos_n / total_pop * 100000) if total_pop > 0 else 0
         
-        c1.metric("Total Notificações", f"{notificacoes_total:,}")
-        c2.metric("Casos Confirmados", f"{confirmados_n:,}")
-        c3.metric("Óbitos COVID", f"{obitos_n:,}")
-        c4.metric("Taxa Incidência /100k", f"{incidencia_100k:.1f}")
-        c5.metric("Taxa Letalidade", f"{taxa_let:.2f}%")
+        c1.metric("Total Notificações", f"{br(notificacoes_total)}")
+        c2.metric("Casos Confirmados", f"{br(confirmados_n)}")
+        c3.metric("Óbitos COVID", f"{br(obitos_n)}")
+        c4.metric("Taxa Incidência /100k", f"{br(incidencia_100k, 1)}")
+        c5.metric("Taxa Letalidade", f"{br(taxa_let, 2)}%")
         
         # Segunda linha de KPIs populacionais
         st.markdown("#### Indicadores Populacionais Integrados (Censo IBGE)")
         k1, k2, k3 = st.columns(3)
-        k1.metric("População Total Sob Análise", f"{total_pop:,} hab.")
-        k2.metric("Curas Registradas", f"{curas_n:,}")
-        k3.metric("Taxa Mortalidade /100k", f"{mortalidade_100k:.1f}")
+        k1.metric("População Total Sob Análise", f"{br(total_pop)} hab.")
+        k2.metric("Curas Registradas", f"{br(curas_n)}")
+        k3.metric("Taxa Mortalidade /100k", f"{br(mortalidade_100k, 1)}")
         
     st.markdown("---")
     
@@ -391,7 +390,7 @@ with tab2:
             for bar, val in zip(bars, freq.values):
                 ax.text(bar.get_width() + max(freq.values) * 0.01,
                         bar.get_y() + bar.get_height() / 2,
-                        f"{val:,}", va="center", fontsize=9, color=GRAY)
+                        f"{br(val)}", va="center", fontsize=9, color=GRAY)
             ax.set_xlabel("Notificações")
             ax.grid(axis="x")
             fig.tight_layout()
@@ -413,7 +412,7 @@ with tab2:
             for bar, val in zip(bars, freq["total"]):
                 ax.text(bar.get_width() + max(freq["total"]) * 0.01,
                         bar.get_y() + bar.get_height() / 2,
-                        f"{val:,}", va="center", fontsize=9, color=GRAY)
+                        f"{br(val)}", va="center", fontsize=9, color=GRAY)
             ax.set_xlabel("Notificações")
             ax.grid(axis="x")
             fig.tight_layout()
@@ -430,7 +429,7 @@ with tab2:
             for bar, val in zip(bars, top10.values[::-1]):
                 ax.text(bar.get_width() + max(top10.values) * 0.01,
                         bar.get_y() + bar.get_height() / 2,
-                        f"{val:,}", va="center", fontsize=8, color=GRAY)
+                        f"{br(val)}", va="center", fontsize=8, color=GRAY)
             ax.grid(axis="x")
             fig.tight_layout()
             st.pyplot(fig)
@@ -443,7 +442,7 @@ with tab2:
             for bar, val in zip(bars, top10["total_confirmados"].values[::-1]):
                 ax.text(bar.get_width() + max(top10["total_confirmados"]) * 0.01,
                         bar.get_y() + bar.get_height() / 2,
-                        f"{val:,}", va="center", fontsize=8, color=GRAY)
+                        f"{br(val)}", va="center", fontsize=8, color=GRAY)
             ax.grid(axis="x")
             fig.tight_layout()
             st.pyplot(fig)
@@ -498,7 +497,7 @@ with tab3:
             labels      = [labels_map.get(x, x) for x in sexo_counts.index]
             fig, ax = plt.subplots(figsize=(5, 4))
             wedge_kw = {"edgecolor": "#0d1117", "linewidth": 2}
-            ax.pie(sexo_counts.values, labels=labels, autopct="%1.1f%%",
+            ax.pie(sexo_counts.values, labels=labels, autopct=lambda p: br(p, 1) + "%",
                    colors=[PURPLE, ACCENT, GRAY], startangle=90,
                    wedgeprops=wedge_kw, textprops={"fontsize": 11})
             fig.tight_layout()
@@ -519,7 +518,7 @@ with tab3:
             
             fig, ax = plt.subplots(figsize=(5, 4))
             wedge_kw = {"edgecolor": "#0d1117", "linewidth": 2}
-            ax.pie(df_sex["total"], labels=df_sex["sexo_label"], autopct="%1.1f%%",
+            ax.pie(df_sex["total"], labels=df_sex["sexo_label"], autopct=lambda p: br(p, 1) + "%",
                    colors=[PURPLE, ACCENT, GRAY], startangle=90,
                    wedgeprops=wedge_kw, textprops={"fontsize": 11})
             fig.tight_layout()
@@ -530,13 +529,14 @@ with tab3:
         st.markdown("#### Casos por Faixa Etária")
         if modo_ativo == "CSV":
             ordem = ["0-4","5-9","10-19","20-29","30-39","40-49","50-59","60-69","70-79","80+"]
-            fe = df_filtrado["FaixaEtaria"].value_counts().reindex(ordem, fill_value=0)
+            fe = df_filtrado["FaixaEtaria"].map(faixa_curta).value_counts().reindex(ordem, fill_value=0)
             fig, ax = plt.subplots(figsize=(6, 3.8))
             cores = [DANGER if v == fe.max() else ACCENT for v in fe.values]
             bars = ax.bar(fe.index, fe.values, color=cores)
             for bar, val in zip(bars, fe.values):
                 ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + max(fe.values) * 0.01,
-                        f"{val:,}", ha="center", fontsize=8, color=GRAY)
+                        f"{br(val)}", ha="center", fontsize=8, color=GRAY)
+            ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: br(v)))
             plt.xticks(rotation=30)
             fig.tight_layout()
             st.pyplot(fig)
@@ -561,7 +561,8 @@ with tab3:
             bars = ax.bar(fe["faixa_etaria"].astype(str), fe["total"], color=cores)
             for bar, val in zip(bars, fe["total"]):
                 ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + fe["total"].max() * 0.01,
-                        f"{val:,}", ha="center", fontsize=8, color=GRAY)
+                        f"{br(val)}", ha="center", fontsize=8, color=GRAY)
+            ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: br(v)))
             plt.xticks(rotation=30)
             fig.tight_layout()
             st.pyplot(fig)
@@ -590,7 +591,7 @@ with tab4:
                 for bar, val in zip(bars, sint_s.values):
                     ax.text(bar.get_width() + max(sint_s.values) * 0.01,
                             bar.get_y() + bar.get_height() / 2,
-                            f"{val:,}", va="center", fontsize=9, color=GRAY)
+                            f"{br(val)}", va="center", fontsize=9, color=GRAY)
                 ax.grid(axis="x")
                 fig.tight_layout()
                 st.pyplot(fig)
@@ -617,7 +618,7 @@ with tab4:
                 for bar, val in zip(bars, sint_s.values):
                     ax.text(bar.get_width() + max(sint_s.values) * 0.01,
                             bar.get_y() + bar.get_height() / 2,
-                            f"{val:,}", va="center", fontsize=9, color=GRAY)
+                            f"{br(val)}", va="center", fontsize=9, color=GRAY)
                 ax.grid(axis="x")
                 fig.tight_layout()
                 st.pyplot(fig)
@@ -644,7 +645,7 @@ with tab4:
                     for bar, val in zip(bars, comor_s.values):
                         ax.text(bar.get_width() + max(comor_s.values, default=1) * 0.01,
                                 bar.get_y() + bar.get_height() / 2,
-                                f"{val:,}", va="center", fontsize=9, color=GRAY)
+                                f"{br(val)}", va="center", fontsize=9, color=GRAY)
                     ax.grid(axis="x")
                     fig.tight_layout()
                     st.pyplot(fig)
@@ -672,7 +673,7 @@ with tab4:
                 for bar, val in zip(bars, comor_s.values):
                     ax.text(bar.get_width() + max(comor_s.values) * 0.01,
                             bar.get_y() + bar.get_height() / 2,
-                            f"{val:,}", va="center", fontsize=9, color=GRAY)
+                            f"{br(val)}", va="center", fontsize=9, color=GRAY)
                 ax.grid(axis="x")
                 fig.tight_layout()
                 st.pyplot(fig)
@@ -700,7 +701,7 @@ with tab5:
             idx_pico = serie["Notificacoes"].idxmax()
             ax.scatter(idx_pico, serie["Notificacoes"].iloc[idx_pico], color=DANGER, s=120, zorder=5)
             ax.annotate(
-                f"Pico\n{serie['AnoMes_str'].iloc[idx_pico]}\n{serie['Notificacoes'].iloc[idx_pico]:,}",
+                f"Pico\n{serie['AnoMes_str'].iloc[idx_pico]}\n{br(serie['Notificacoes'].iloc[idx_pico])}",
                 xy=(idx_pico, serie["Notificacoes"].iloc[idx_pico]),
                 xytext=(idx_pico, serie["Notificacoes"].iloc[idx_pico] * 1.12),
                 ha="center", fontsize=8, color=DANGER,
@@ -710,7 +711,7 @@ with tab5:
             tick_step = max(1, len(serie) // 12)
             ax.set_xticks(x[::tick_step])
             ax.set_xticklabels(serie["AnoMes_str"].iloc[::tick_step], rotation=45, ha="right")
-            ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v):,}"))
+            ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{br(int(v))}"))
             ax.grid(axis="y")
             fig.tight_layout()
             st.pyplot(fig)
@@ -737,7 +738,7 @@ with tab5:
             idx_pico = serie["total"].idxmax()
             ax.scatter(idx_pico, serie["total"].iloc[idx_pico], color=DANGER, s=120, zorder=5)
             ax.annotate(
-                f"Pico\n{serie['ano_mes'].iloc[idx_pico]}\n{serie['total'].iloc[idx_pico]:,}",
+                f"Pico\n{serie['ano_mes'].iloc[idx_pico]}\n{br(serie['total'].iloc[idx_pico])}",
                 xy=(idx_pico, serie["total"].iloc[idx_pico]),
                 xytext=(idx_pico, serie["total"].iloc[idx_pico] * 1.12),
                 ha="center", fontsize=8, color=DANGER,
@@ -747,7 +748,7 @@ with tab5:
             tick_step = max(1, len(serie) // 12)
             ax.set_xticks(x[::tick_step])
             ax.set_xticklabels(serie["ano_mes"].iloc[::tick_step], rotation=45, ha="right")
-            ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v):,}"))
+            ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{br(int(v))}"))
             ax.grid(axis="y")
             fig.tight_layout()
             st.pyplot(fig)
@@ -758,7 +759,7 @@ with tab5:
 # ── Footer ────────────────────────────────────────────────────────────────────
 st.markdown("---")
 st.markdown(
-    "<p style='text-align:center; color:#484f58; font-size:0.75rem; font-family:IBM Plex Mono,monospace;'>"
+    "<p style='text-align:center; color:#8b949e; font-size:0.75rem; font-family:IBM Plex Mono,monospace;'>"
     "Dashboard BI · COVID-19 Espírito Santo · Arquitetura Data Warehouse & Data Mart (Unidade 3)"
     "</p>",
     unsafe_allow_html=True
